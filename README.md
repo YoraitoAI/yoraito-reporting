@@ -412,3 +412,7 @@ CREATE TABLE lineage (
 - No multi-user collaboration (single-user first, multi-tenant in v2)
 - No machine learning forecasting (v2 feature)
 - No ESG reporting (v2 feature)
+
+## Yoraito Core
+
+When started, pin `7f1ef75` and reuse `yoraito_core.period`, `currency`, `fx`, `mapping`, `excel` and `evidence`. Keep report layouts and KPI definitions here. See `yoraito-core/docs/ADOPTION.md` and `docs/GENERICITY.md`.
