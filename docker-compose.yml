@@ -1,0 +1,13 @@
+services:
+  yoraito-reporting:
+    build:
+      context: ..
+      dockerfile: yoraito-reporting/Dockerfile
+    ports:
+      - "17922:17922"
+    environment:
+      - YORAITO_REPORTING_HOME=/data
+    volumes:
+      - reporting-data:/data
+volumes:
+  reporting-data:
