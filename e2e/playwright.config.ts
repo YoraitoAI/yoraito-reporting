@@ -4,6 +4,9 @@ export default defineConfig({
   testDir: './tests',
   use: {
     baseURL: 'http://127.0.0.1:17922',
+    video: { mode: 'on', size: { width: 1280, height: 720 } },
+    viewport: { width: 1280, height: 720 },
+    launchOptions: { slowMo: 500 },
   },
   webServer: {
     command: '.venv/bin/python -m yoraito_reporting.cli serve --host 127.0.0.1 --port 17922',

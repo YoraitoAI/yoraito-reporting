@@ -51,3 +51,18 @@ def test_detect_anomalies():
 
 def test_detect_anomalies_empty():
     assert detect_anomalies([]) == []
+
+
+def test_llm_from_env_none():
+    from yoraito_reporting.ai import llm_from_env
+    # no env configured -> None
+    assert llm_from_env() is None
+
+
+def test_as_callable():
+    from yoraito_core.llm import LLM, ProviderConfig
+    from yoraito_reporting.ai import as_callable
+    llm = LLM(ProviderConfig(name="openai", model="m", base_url="http://x", api_key="k"),
+              transport=lambda *a, **kw: (200, {"choices": [{"message": {"content": "hi"}}], "usage": {}}))
+    call = as_callable(llm)
+    assert call("prompt") == "hi"

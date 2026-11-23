@@ -7,12 +7,32 @@ numbers ever reach the output.
 
 from __future__ import annotations
 
+import os
 import re
 from decimal import Decimal
 from typing import Any, Callable
 
+from yoraito_core.llm import LLM
 from .query import run_sql
 from .money import percentage_change
+
+
+def llm_from_env(prefix: str = "YORAITO") -> LLM | None:
+    """Build a core LLM from environment variables, or None if no model configured."""
+    try:
+        llm = LLM.from_env(prefix=prefix)
+    except Exception:
+        return None
+    if not llm.config.model:
+        return None
+    return llm
+
+
+def as_callable(llm: LLM) -> Callable[[str], str]:
+    """Wrap a core LLM into the simple (prompt -> str) callable used by ai helpers."""
+    def call(prompt: str) -> str:
+        return llm.get_llm_call()(prompt)
+    return call
 
 
 def _llm(llm: Callable[[str], str], prompt: str) -> str:

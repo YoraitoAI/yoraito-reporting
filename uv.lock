@@ -2180,7 +2180,7 @@ wheels = [
 
 [[package]]
 name = "yoraito-core"
-version = "0.1.0.dev0"
+version = "0.2.0"
 source = { editable = "../yoraito-core" }
 dependencies = [
     { name = "cryptography" },
@@ -2193,25 +2193,38 @@ dependencies = [
     { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 
+[package.optional-dependencies]
+excel = [
+    { name = "openpyxl" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "cryptography", specifier = ">=42" },
     { name = "duckdb", specifier = ">=1.1" },
+    { name = "holidays", marker = "extra == 'period'", specifier = ">=0.60" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "keyring", specifier = ">=25" },
+    { name = "litellm", marker = "extra == 'llm'", specifier = ">=1.50" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.3,<3" },
+    { name = "openpyxl", marker = "extra == 'excel'", specifier = ">=3.1" },
+    { name = "openpyxl", marker = "extra == 'files'", specifier = ">=3.1" },
     { name = "pyarrow", specifier = ">=16" },
+    { name = "pypdf", marker = "extra == 'files'", specifier = ">=4.0" },
     { name = "pytz", specifier = ">=2024.1" },
+    { name = "sqlglot", marker = "extra == 'sqlguard'", specifier = ">=25" },
     { name = "starlette", specifier = ">=0.37" },
     { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2024.1" },
     { name = "uvicorn", marker = "extra == 'exchange'", specifier = ">=0.30" },
 ]
-provides-extras = ["exchange", "mcp"]
+provides-extras = ["exchange", "mcp", "files", "excel", "llm", "sqlguard", "period"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "build", specifier = ">=1.2" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "pytest", specifier = ">=8" },
+    { name = "ruff", specifier = ">=0.6" },
 ]
 
 [[package]]
@@ -2229,7 +2242,7 @@ dependencies = [
     { name = "python-pptx" },
     { name = "reportlab" },
     { name = "uvicorn" },
-    { name = "yoraito-core" },
+    { name = "yoraito-core", extra = ["excel"] },
 ]
 
 [package.optional-dependencies]
@@ -2252,7 +2265,7 @@ requires-dist = [
     { name = "python-pptx", specifier = ">=0.6" },
     { name = "reportlab", specifier = ">=4.0" },
     { name = "uvicorn", specifier = ">=0.30" },
-    { name = "yoraito-core", editable = "../yoraito-core" },
+    { name = "yoraito-core", extras = ["excel"], editable = "../yoraito-core" },
 ]
 provides-extras = ["dev"]
 

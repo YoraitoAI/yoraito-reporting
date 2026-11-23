@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64 as _base64
 import json
 import sys
 from pathlib import Path
@@ -42,7 +43,7 @@ def main(argv=None):
 
     # report
     rep = sub.add_parser("report", help="generate a report")
-    rep.add_argument("kind", choices=["mis", "executive_summary", "report_pack", "board_pack"],
+    rep.add_argument("kind", choices=["mis", "executive_summary", "report_pack", "board_pack", "evidence"],
                      help="report kind")
     rep.add_argument("--input", help="input JSON file")
     rep.add_argument("--output", help="output file path")
@@ -138,6 +139,19 @@ def _run_report(args):
         data = build_pdf(args.title, lines)
         out = args.output or "board_pack.pdf"
         _P(out).write_bytes(data)
+        print(f"wrote {out}")
+        return 0
+    if args.kind == "evidence":
+        from .evidence_export import build_evidence_pack
+        payload = {}
+        if args.input:
+            payload = _json.loads(_P(args.input).read_text())
+        files = {}
+        for name, b64 in (payload.get("files") or {}).items():
+            files[name] = _base64.b64decode(b64)
+        out = args.output or "evidence.zip"
+        build_evidence_pack(args.title, "0.1.0", files, records=payload.get("records"),
+                            meta=payload.get("meta"), output=out)
         print(f"wrote {out}")
         return 0
     return 0

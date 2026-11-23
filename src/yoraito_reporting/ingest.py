@@ -11,6 +11,7 @@ from datetime import date
 
 from yoraito_core.ledger import to_table
 from yoraito_core.storage import SnapshotStore
+from yoraito_core.currency import normalize_currency
 
 import yoraito_reporting.schemas  # noqa: F401
 
@@ -57,7 +58,7 @@ def ingest_trial_balance(store: SnapshotStore, tenant_id: str, rows: list[dict],
             "classification": r.get("classification"),
             "debit": r.get("debit", 0),
             "credit": r.get("credit", 0),
-            "currency": r.get("currency", "USD"),
+            "currency": normalize_currency(r.get("currency", "USD")) or "USD",
             "source_ref": r.get("source_ref", f"ingest:{r.get('account_name', '')}"),
         })
     ingest_rows(store, tenant_id, "trial_balance", prepared)
@@ -104,7 +105,7 @@ def _normalise_report_cells(tenant_id: str, rows: list[dict], source_system: str
             "start_date": r.get("start_date"),
             "end_date": r.get("end_date"),
             "basis": r.get("basis"),
-            "currency": r.get("currency", "USD"),
+            "currency": normalize_currency(r.get("currency", "USD")) or "USD",
             "row_index": r.get("row_index", i),
             "row_kind": r.get("row_kind", "data"),
             "row_group": r.get("row_group"),
