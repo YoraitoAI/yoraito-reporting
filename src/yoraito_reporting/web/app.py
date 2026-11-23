@@ -11,6 +11,8 @@ from fastapi.staticfiles import StaticFiles
 
 from yoraito_reporting import __version__
 from yoraito_reporting.kpi import default_kpis, KPI_REGISTRY, evaluate_formula
+from yoraito_reporting.lineage import LineageStore
+from yoraito_reporting.kpi_engine import compute_kpis
 
 DEFAULT_PORT = 17922
 
@@ -51,3 +53,28 @@ def evaluate(body: dict):
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=422, detail=str(exc)) from None
     return {"result": str(result)}
+
+
+@app.get("/api/kpis/{code}")
+def get_kpi(code: str):
+    ks = {k.code: k for k in default_kpis()}
+    if code not in ks:
+        raise HTTPException(status_code=404, detail="kpi not found")
+    k = ks[code]
+    return JSONResponse(content=k.to_dict())
+
+
+@app.get("/api/lineage/{kpi_id}")
+def get_lineage(kpi_id: str, period: str | None = None, tenant_id: str = "default"):
+    from yoraito_core.storage import SnapshotStore
+    from yoraito_reporting.paths import snapshot_root
+    store = SnapshotStore(snapshot_root())
+    rows = LineageStore.drill_down(store, tenant_id, kpi_id, period)
+    return JSONResponse(content=rows)
+
+
+@app.get("/api/dashboard")
+def dashboard(values: dict | None = None):
+    from yoraito_reporting.dashboard import dashboard_data
+    v = values or {}
+    return JSONResponse(content=dashboard_data(v))

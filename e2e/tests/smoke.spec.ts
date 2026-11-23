@@ -10,3 +10,10 @@ test('kpi dashboard renders', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByText('KPI Dashboard')).toBeVisible();
 });
+
+test('drill-down panel opens on row click', async ({ page }) => {
+  await page.goto('/');
+  const firstRow = page.locator('.yr-grid tbody tr').first();
+  await firstRow.click();
+  await expect(page.getByText('Drill-down:')).toBeVisible();
+});
