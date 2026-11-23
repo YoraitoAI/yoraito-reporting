@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .events import EventLog
+from .replay import replay as replay_events
 from .states import check_transition, DRAFT
 
 __all__ = ["Actor", "ReportService", "NotFound"]
@@ -29,39 +30,7 @@ class ReportService:
         self._reports: dict[str, dict[str, Any]] = {}
 
     def _replay(self) -> None:
-        self._reports.clear()
-        for event in self.log.read():
-            rid = event["report_id"]
-            r = self._reports.setdefault(rid, {
-                "report_id": rid,
-                "status": DRAFT,
-                "title": "",
-                "kind": "report",
-                "entity_id": None,
-                "period": "",
-                "created_by": event["actor"],
-                "created_at": event["ts"],
-            })
-            et = event["type"]
-            payload = event.get("payload") or {}
-            if et == "report_created":
-                r["title"] = payload.get("title", r["title"])
-                r["kind"] = payload.get("kind", r["kind"])
-                r["entity_id"] = payload.get("entity_id", r["entity_id"])
-                r["period"] = payload.get("period", r["period"])
-                r["status"] = DRAFT
-            elif et == "report_generated":
-                r["status"] = check_transition(r["status"], "complete") if r["status"] == "generating" else r["status"]
-                r["status"] = "ready"
-            elif et == "report_generating":
-                r["status"] = "generating"
-            elif et == "report_published":
-                r["status"] = "published"
-            elif et == "report_archived":
-                r["status"] = "archived"
-            elif et == "report_updated":
-                for k, v in payload.items():
-                    r[k] = v
+        self._reports = {k: dict(v) for k, v in replay_events(self.log.read()).items()}
 
     def create(self, actor: Actor, title: str, kind: str = "report", entity_id: str | None = None,
                period: str = "") -> dict[str, Any]:
