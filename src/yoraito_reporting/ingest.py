@@ -20,6 +20,10 @@ def ingest_rows(store: SnapshotStore, tenant_id: str, dataset: str, rows: list[d
     store.write(tenant_id, dataset, table)
 
 
+def ingest_lineage(store: SnapshotStore, tenant_id: str, rows: list[dict]) -> None:
+    ingest_rows(store, tenant_id, "report_lineage", rows)
+
+
 def ingest_report_cells(store: SnapshotStore, tenant_id: str, rows: list[dict]) -> None:
     ingest_rows(store, tenant_id, "report_cells", rows)
 
