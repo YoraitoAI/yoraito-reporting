@@ -5,6 +5,9 @@ from __future__ import annotations
 from decimal import Decimal
 
 from .kpi import default_kpis, evaluate_formula
+from .variance import (variance, variance_pct, prior_period_variance,
+                      prior_period_variance_pct, yoy_variance, yoy_variance_pct,
+                      budget_vs_actuals, variance_analysis)
 
 
 def compute_kpis(values: dict[str, object]) -> dict[str, Decimal | None]:
