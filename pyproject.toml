@@ -16,6 +16,7 @@ dependencies = [
     "reportlab>=4.0",
     "python-pptx>=0.6",
     "matplotlib>=3.11.2",
+    "mcp>=2.3,<3",
 ]
 
 [project.optional-dependencies]
