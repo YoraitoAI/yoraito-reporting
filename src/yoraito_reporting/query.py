@@ -11,9 +11,22 @@ def available_datasets(store: SnapshotStore, tenant_id: str) -> list[str]:
     return [d for d in DATASETS if store.current(tenant_id, d)]
 
 
-def run_sql(store: SnapshotStore, tenant_id: str, sql: str) -> list[dict]:
+_QUERY_CACHE: dict[tuple[str, str, str], list[dict]] = {}
+
+
+def run_sql(store: SnapshotStore, tenant_id: str, sql: str, use_cache: bool = True) -> list[dict]:
+    key = (tenant_id, sql, str(store.root))
+    if use_cache and key in _QUERY_CACHE:
+        return _QUERY_CACHE[key]
     table = store.sql(tenant_id, sql)
-    return table.to_pylist()
+    result = table.to_pylist()
+    if use_cache:
+        _QUERY_CACHE[key] = result
+    return result
+
+
+def clear_cache() -> None:
+    _QUERY_CACHE.clear()
 
 
 def run_sql_on_dataset(store: SnapshotStore, tenant_id: str, dataset: str, sql: str) -> list[dict]:

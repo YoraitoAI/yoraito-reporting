@@ -1,4 +1,9 @@
-"""Data ingestion helpers: write rows into the snapshot store."""
+"""Data ingestion helpers: write rows into the snapshot store.
+
+Supports the reports every Yoraito connector produces (trial balance, P&L,
+balance sheet, AR/AP aging) by normalising them into the shared
+``report_cells`` / ``trial_balance`` datasets.
+"""
 
 from __future__ import annotations
 
@@ -19,15 +24,14 @@ def ingest_report_cells(store: SnapshotStore, tenant_id: str, rows: list[dict]) 
     ingest_rows(store, tenant_id, "report_cells", rows)
 
 
+# Backwards/alias names used by connectors and callers.
+ingest_connector_report = ingest_report_cells
+ingest_report = ingest_report_cells
+
+
 def ingest_trial_balance(store: SnapshotStore, tenant_id: str, rows: list[dict],
                         source_system: str = "manual") -> None:
-    """Ingest trial balance rows into the shared ``trial_balance`` dataset.
-
-    Each row may provide ``as_of`` (date or ISO string), ``account_id``,
-    ``account_name``, ``debit``, ``credit``, ``currency``, ``classification``,
-    ``account_code``, ``account_type`` and ``source_ref``. Missing values are
-    defaulted so callers can pass connector output or hand-built rows.
-    """
+    """Ingest trial balance rows into the shared ``trial_balance`` dataset."""
     prepared = []
     for r in rows:
         as_of = r.get("as_of")
@@ -48,3 +52,63 @@ def ingest_trial_balance(store: SnapshotStore, tenant_id: str, rows: list[dict],
             "source_ref": r.get("source_ref", f"ingest:{r.get('account_name', '')}"),
         })
     ingest_rows(store, tenant_id, "trial_balance", prepared)
+
+
+def ingest_profit_and_loss(store: SnapshotStore, tenant_id: str, rows: list[dict],
+                          source_system: str = "manual") -> None:
+    """Ingest P&L report rows into ``report_cells`` (one row per line/column)."""
+    prepared = _normalise_report_cells(tenant_id, rows, source_system, "ProfitAndLoss")
+    ingest_report_cells(store, tenant_id, prepared)
+
+
+ingest_pnl = ingest_profit_and_loss
+
+
+def ingest_balance_sheet(store: SnapshotStore, tenant_id: str, rows: list[dict],
+                        source_system: str = "manual") -> None:
+    prepared = _normalise_report_cells(tenant_id, rows, source_system, "BalanceSheet")
+    ingest_report_cells(store, tenant_id, prepared)
+
+
+ingest_bs = ingest_balance_sheet
+ingest_balance = ingest_balance_sheet
+
+
+def ingest_aging(store: SnapshotStore, tenant_id: str, rows: list[dict],
+                 source_system: str = "manual") -> None:
+    prepared = _normalise_report_cells(tenant_id, rows, source_system, "Aging")
+    ingest_report_cells(store, tenant_id, prepared)
+
+
+ingest_ar_aging = ingest_aging
+ingest_ap_aging = ingest_aging
+
+
+def _normalise_report_cells(tenant_id: str, rows: list[dict], source_system: str, report_name: str) -> list[dict]:
+    prepared = []
+    for i, r in enumerate(rows):
+        prepared.append({
+            "tenant_id": tenant_id,
+            "source_system": r.get("source_system", source_system),
+            "report_name": r.get("report_name", report_name),
+            "report_key": r.get("report_key", report_name),
+            "start_date": r.get("start_date"),
+            "end_date": r.get("end_date"),
+            "basis": r.get("basis"),
+            "currency": r.get("currency", "USD"),
+            "row_index": r.get("row_index", i),
+            "row_kind": r.get("row_kind", "data"),
+            "row_group": r.get("row_group"),
+            "row_path": r.get("row_path"),
+            "row_label": r.get("row_label", r.get("label", "")),
+            "row_ref": r.get("row_ref"),
+            "column_index": r.get("column_index", 0),
+            "column_key": r.get("column_key"),
+            "column_title": r.get("column_title"),
+            "column_start": r.get("column_start"),
+            "column_end": r.get("column_end"),
+            "value_text": r.get("value_text"),
+            "value_amount": r.get("value_amount", r.get("amount", 0)),
+            "source_ref": r.get("source_ref", f"ingest:{report_name}:{i}"),
+        })
+    return prepared

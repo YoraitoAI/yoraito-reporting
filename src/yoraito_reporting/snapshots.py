@@ -12,12 +12,24 @@ from .kpi import default_kpis, KPI_REGISTRY
 from .paths import snapshot_root
 
 
+from datetime import date as _date_type
+
+
 def _ts(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
         return datetime.fromisoformat(value).astimezone(timezone.utc)
     except ValueError:
+        return None
+
+
+def _date(value) -> _date_type | None:
+    if value is None or isinstance(value, _date_type):
+        return value
+    try:
+        return _date_type.fromisoformat(str(value)[:10])
+    except (ValueError, TypeError):
         return None
 
 
