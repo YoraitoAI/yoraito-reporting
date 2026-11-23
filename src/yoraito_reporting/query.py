@@ -53,3 +53,10 @@ def available_accounts(store: SnapshotStore, tenant_id: str) -> list[str]:
         return [r.get("account_name") for r in rows.to_pylist() if r.get("account_name")]
     except Exception:
         return []
+
+def query(store, tenant_id, sql):
+    return run_sql(store, tenant_id, sql)
+
+
+def execute(store, tenant_id, sql):
+    return run_sql(store, tenant_id, sql)

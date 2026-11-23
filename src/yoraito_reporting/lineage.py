@@ -42,6 +42,22 @@ class LineageRecord:
         }
 
 
+def record_lineage(store: "LineageStore", rec: "LineageRecord") -> None:
+    store.record(rec)
+
+
+def add_lineage(store: "LineageStore", rec: "LineageRecord") -> None:
+    store.record(rec)
+
+
+def get_lineage(store, tenant_id, kpi_id, period=None):
+    return LineageStore.drill_down(store, tenant_id, kpi_id, period)
+
+
+def drill_down(store, tenant_id, kpi_id, period=None):
+    return LineageStore.drill_down(store, tenant_id, kpi_id, period)
+
+
 class LineageStore:
     def __init__(self) -> None:
         self._records: list[LineageRecord] = []
