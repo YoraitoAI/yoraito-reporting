@@ -1,0 +1,39 @@
+[project]
+name = "yoraito-reporting"
+version = "0.1.0.dev0"
+description = "Open-source financial reporting and analytics. KPI dashboards, trend analysis, board packs, MIS generation."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    "yoraito-core",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+    "duckdb>=1.0",
+    "pyarrow>=15.0",
+    "openpyxl>=3.1",
+    "reportlab>=4.0",
+    "python-pptx>=0.6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+yoraito-reporting = "yoraito_reporting.cli:main"
+yoraito-reporting-mcp = "yoraito_reporting.mcp_server:main"
+
+[tool.uv.sources]
+yoraito-core = { path = "../yoraito-core", editable = true }
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/yoraito_reporting"]
+artifacts = ["src/yoraito_reporting/static/**", "src/yoraito_reporting/web/static/**"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
