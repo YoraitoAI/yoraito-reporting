@@ -19,3 +19,24 @@ def run_sql(store: SnapshotStore, tenant_id: str, sql: str) -> list[dict]:
 def run_sql_on_dataset(store: SnapshotStore, tenant_id: str, dataset: str, sql: str) -> list[dict]:
     table = store.query(sql, tenant_id, dataset)
     return table.to_pylist()
+
+
+def available_periods(store: SnapshotStore, tenant_id: str, dataset: str = "report_cells") -> list[str]:
+    """Distinct period/as_of values available for a dataset (best-effort)."""
+    for col in ("period", "as_of"):
+        try:
+            rows = store.sql(tenant_id, f"SELECT DISTINCT {col} AS v FROM {dataset} ORDER BY v")
+            vals = [r.get("v") for r in rows.to_pylist() if r.get("v") is not None]
+            if vals:
+                return [str(v) for v in vals]
+        except Exception:
+            continue
+    return []
+
+
+def available_accounts(store: SnapshotStore, tenant_id: str) -> list[str]:
+    try:
+        rows = store.sql(tenant_id, "SELECT DISTINCT account_name FROM trial_balance ORDER BY account_name")
+        return [r.get("account_name") for r in rows.to_pylist() if r.get("account_name")]
+    except Exception:
+        return []
