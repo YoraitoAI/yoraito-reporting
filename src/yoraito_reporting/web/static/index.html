@@ -4,25 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>yoraito-reporting</title>
-  <style>
-    body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; background: #0f172a; color: #e2e8f0; }
-    h1 { font-size: 24px; margin-bottom: 8px; }
-    .card { background: #1e293b; border-radius: 8px; padding: 16px; margin-bottom: 12px; }
-    #status { color: #22c55e; }
-  </style>
+  <script type="module" crossorigin src="/static/assets/index-JDAmOqb8.js"></script>
+  <link rel="stylesheet" crossorigin href="/static/assets/index-BgEPBbDa.css">
 </head>
 <body>
-  <h1>yoraito-reporting</h1>
-  <p id="status">Loading...</p>
-  <div id="kpis" class="card"></div>
-  <script>
-    fetch('/api/health').then(r=>r.json()).then(d=>{
-      document.getElementById('status').textContent = 'Status: ' + d.status + ' v' + d.version;
-    }).catch(e=>{ document.getElementById('status').textContent = 'Error: '+e; });
-    fetch('/api/kpis').then(r=>r.json()).then(list=>{
-      const el = document.getElementById('kpis');
-      el.innerHTML = '<h2>KPIs (' + list.length + ')</h2>' + list.map(k=>'<div>'+k.code+' - '+k.name+'</div>').join('');
-    });
-  </script>
+  <div id="root"></div>
 </body>
 </html>
