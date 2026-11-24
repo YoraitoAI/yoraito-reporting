@@ -9,7 +9,7 @@ import asyncio
 
 def test_server_has_tools():
     tools = asyncio.run(server.list_tools())
-    assert len(tools) >= 8
+    assert len(tools) >= 12
 
 
 def test_kpi_dashboard():

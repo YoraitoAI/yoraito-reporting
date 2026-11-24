@@ -62,6 +62,25 @@ REPORT_LINEAGE = pa.schema([
     pa.field("source_ref", _S, nullable=False),
 ])
 
+VARIANCES = pa.schema([
+    pa.field("tenant_id", _S, nullable=False),
+    pa.field("variance_id", _S, nullable=False),
+    pa.field("kpi_id", _S, nullable=False),
+    pa.field("period", _S, nullable=False),
+    pa.field("actual", AMOUNT, nullable=False),
+    pa.field("budget", AMOUNT),
+    pa.field("prior_year", AMOUNT),
+    pa.field("forecast", AMOUNT),
+    pa.field("prior_period", AMOUNT),
+    pa.field("variance_budget", AMOUNT),
+    pa.field("variance_budget_pct", RATE),
+    pa.field("variance_prior_year", AMOUNT),
+    pa.field("variance_prior_year_pct", RATE),
+    pa.field("explanation", _S),
+    pa.field("source_ref", _S, nullable=False),
+    pa.field("created_at", TIMESTAMP),
+])
+
 MIS_MAPPINGS = pa.schema([
     pa.field("tenant_id", _S, nullable=False),
     pa.field("mapping_id", _S, nullable=False),
@@ -78,6 +97,7 @@ REPORTING_DATASETS: dict[str, pa.Schema] = {
     "report_packs": REPORT_PACKS,
     "report_lineage": REPORT_LINEAGE,
     "mis_mappings": MIS_MAPPINGS,
+    "variances": VARIANCES,
 }
 
 

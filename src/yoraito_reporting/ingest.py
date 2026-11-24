@@ -30,6 +30,10 @@ def ingest_lineage(store: SnapshotStore, tenant_id: str, rows: list[dict]) -> No
     ingest_rows(store, tenant_id, "report_lineage", rows)
 
 
+def ingest_variances(store: SnapshotStore, tenant_id: str, rows: list[dict]) -> None:
+    ingest_rows(store, tenant_id, "variances", rows)
+
+
 def ingest_report_cells(store: SnapshotStore, tenant_id: str, rows: list[dict]) -> None:
     ingest_rows(store, tenant_id, "report_cells", rows)
 

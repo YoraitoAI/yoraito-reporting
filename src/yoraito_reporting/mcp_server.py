@@ -94,6 +94,34 @@ def reporting_board_pack_pptx(title: str, slides: list[str],
     return f"generated {len(data)} bytes"
 
 
+@server.tool()
+def reporting_trend(data: list[dict]) -> list[dict]:
+    """Trend analysis: moving averages, growth rates, anomaly flags."""
+    from .trend import trend_analysis
+    return trend_analysis(data)
+
+
+@server.tool()
+def reporting_statements(tenant_id: str, kind: str = "profit_and_loss") -> dict:
+    """Financial statements from the lake."""
+    from .statements import profit_and_loss, balance_sheet, cash_flow
+    from yoraito_core.storage import SnapshotStore
+    from .paths import snapshot_root
+    store = SnapshotStore(snapshot_root())
+    if kind == "balance_sheet":
+        return balance_sheet(store, tenant_id)
+    if kind == "cash_flow":
+        return cash_flow(store, tenant_id)
+    return profit_and_loss(store, tenant_id)
+
+
+@server.tool()
+def reporting_comparison(entities: dict, metric: str) -> list[dict]:
+    """Compare entities by a metric."""
+    from .comparison import compare_entities
+    return compare_entities(entities, metric)
+
+
 def main():
     server.run("stdio")
 

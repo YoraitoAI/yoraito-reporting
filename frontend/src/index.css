@@ -1,3 +1,23 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  --yr-ink: #0B1E3D;
+  --yr-body: #5B6472;
+  --yr-line: #D9D4C7;
+  --yr-paper: #FFFFFF;
+  --yr-soft: #F7F8FA;
+  --yr-gold: #C9A24B;
+  --yr-gold-bright: #C9A24B;
+  --yr-ok: #1f7a4d;
+  --yr-bad: #b24a38;
+  --yr-radius: 6px;
+  --yr-font: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+body {
+  background: #F7F8FA;
+  color: #0F1115;
+  font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}

@@ -12,7 +12,7 @@ import re
 from decimal import Decimal
 from typing import Any, Callable
 
-from yoraito_core.llm import LLM
+from yoraito_core.llm import LLM, ProviderConfig
 from .query import run_sql
 from .money import percentage_change
 
@@ -26,6 +26,58 @@ def llm_from_env(prefix: str = "YORAITO") -> LLM | None:
     if not llm.config.model:
         return None
     return llm
+
+
+def _opencode_transport(method: str, url: str, headers: dict, body: dict | None, timeout: float) -> tuple[int, dict]:
+    import httpx
+    session_id = os.environ.get("AI_SESSION_ID") or "ses_df7c7cce9ffems7mgs6RMzYVWm"
+    h = dict(headers or {})
+    h["x-opencode-session"] = session_id
+    client = httpx.Client(trust_env=False, timeout=timeout)
+    try:
+        response = client.request(method, url, headers=h, json=body, timeout=timeout)
+        try:
+            data = response.json()
+        except Exception:
+            data = {"text": response.text}
+        return response.status_code, data
+    finally:
+        client.close()
+
+
+def llm_from_opencode() -> LLM | None:
+    """Build a core LLM using OpenCode Go (DeepSeek) config, mirroring yoraito-dd.
+
+    Reads key from YORAITO_AI_KEY / OPENCODE_GO_API_KEY env, or ~/.local/share/opencode/auth.json.
+    Endpoint defaults to https://opencode.ai/inference/go/openai/v1, model deepseek-v4.1-flash.
+    """
+    import json
+    from pathlib import Path
+    key = os.environ.get("YORAITO_AI_KEY") or os.environ.get("OPENCODE_GO_API_KEY")
+    if not key:
+        try:
+            auth = json.loads((Path.home() / ".local" / "share" / "opencode" / "auth.json").read_text())
+            entry = auth.get("opencode-go") or {}
+            key = entry.get("key") or entry.get("api_key")
+        except Exception:
+            key = None
+    if not key:
+        return None
+    endpoint = os.environ.get("YORAITO_AI_ENDPOINT") or "https://opencode.ai/inference/go/openai/v1"
+    model = os.environ.get("YORAITO_AI_MODEL") or "deepseek-v4.1-flash"
+    try:
+        return LLM(ProviderConfig(name="openai", model=model, base_url=endpoint, api_key=key),
+                   transport=_opencode_transport)
+    except Exception:
+        return None
+
+
+def default_llm() -> LLM | None:
+    """Try env first, then OpenCode Go."""
+    llm = llm_from_env()
+    if llm is not None:
+        return llm
+    return llm_from_opencode()
 
 
 def as_callable(llm: LLM) -> Callable[[str], str]:

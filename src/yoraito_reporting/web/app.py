@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -73,8 +73,126 @@ def get_lineage(kpi_id: str, period: str | None = None, tenant_id: str = "defaul
     return JSONResponse(content=rows)
 
 
+@app.post("/api/ai/commentary")
+def ai_commentary(body: dict):
+    from yoraito_reporting.ai import default_llm, as_callable, draft_commentary
+    llm = default_llm()
+    if llm is None:
+        raise HTTPException(status_code=503, detail="no LLM configured")
+    call = as_callable(llm)
+    text = draft_commentary(call, body.get("data", {}))
+    return JSONResponse(content={"commentary": text})
+
+
+@app.post("/api/ai/query")
+def ai_query(body: dict):
+    from yoraito_reporting.ai import default_llm, as_callable, run_nl_query
+    from yoraito_core.storage import SnapshotStore
+    from yoraito_reporting.paths import snapshot_root
+    llm = default_llm()
+    if llm is None:
+        raise HTTPException(status_code=503, detail="no LLM configured")
+    call = as_callable(llm)
+    # wrap callable into LLM-compatible? run_nl_query expects llm callable returning str for nl_to_sql
+    # nl_to_sql calls llm(prompt) -> str; as_callable returns str. Good.
+    store = SnapshotStore(snapshot_root())
+    schema_hint = body.get("schema_hint", "trial_balance(tenant_id, account_name, debit, credit, currency, as_of)")
+    try:
+        res = run_nl_query(call, body.get("question", ""), schema_hint, store, body.get("tenant_id", "default"))
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return JSONResponse(content=res)
+
+
+@app.get("/api/statements/{kind}")
+def get_statement(kind: str, tenant_id: str = "default"):
+    from yoraito_reporting.statements import profit_and_loss, balance_sheet, cash_flow
+    from yoraito_core.storage import SnapshotStore
+    from yoraito_reporting.paths import snapshot_root
+    store = SnapshotStore(snapshot_root())
+    import json
+    if kind == "balance_sheet":
+        return JSONResponse(content=json.loads(json.dumps(balance_sheet(store, tenant_id), default=str)))
+    if kind == "cash_flow":
+        return JSONResponse(content=json.loads(json.dumps(cash_flow(store, tenant_id), default=str)))
+    return JSONResponse(content=json.loads(json.dumps(profit_and_loss(store, tenant_id), default=str)))
+
+
+@app.post("/api/comparison")
+def comparison(body: dict):
+    from yoraito_reporting.comparison import compare_entities
+    entities = body.get("entities", {})
+    metric = body.get("metric", "revenue")
+    import json
+    return JSONResponse(content=json.loads(json.dumps(compare_entities(entities, metric), default=str)))
+
+
+@app.post("/api/trend")
+def trend(body: dict):
+    from yoraito_reporting.trend import trend_analysis
+    import json
+    data = body.get("data", [])
+    res = trend_analysis(data)
+    return JSONResponse(content=json.loads(json.dumps(res, default=str)))
+
+
+@app.post("/api/forecast")
+def forecast(body: dict):
+    from yoraito_reporting.forecast import forecast_series
+    import json
+    data = body.get("data", [])
+    periods = body.get("periods", 3)
+    res = forecast_series(data, periods)
+    return JSONResponse(content=json.loads(json.dumps(res, default=str)))
+
+
 @app.get("/api/dashboard")
 def dashboard(values: dict | None = None):
     from yoraito_reporting.dashboard import dashboard_data
     v = values or {}
     return JSONResponse(content=dashboard_data(v))
+
+
+@app.post("/api/ingest")
+async def ingest_file(file: UploadFile = File(...), dataset: str = "report_cells", tenant_id: str = "default"):
+    from yoraito_reporting.ingest import ingest_rows
+    from yoraito_core.storage import SnapshotStore
+    from yoraito_reporting.paths import snapshot_root
+    import json
+    content = await file.read()
+    try:
+        rows = json.loads(content)
+    except Exception:
+        raise HTTPException(status_code=422, detail="file must be JSON array")
+    if not isinstance(rows, list):
+        raise HTTPException(status_code=422, detail="file must be JSON array")
+    store = SnapshotStore(snapshot_root())
+    if dataset == "trial_balance":
+        from yoraito_reporting.ingest import ingest_trial_balance
+        ingest_trial_balance(store, tenant_id, rows)
+    else:
+        ingest_rows(store, tenant_id, dataset, rows)
+    return {"ingested": len(rows), "dataset": dataset}
+
+
+@app.post("/api/reports/mis")
+def gen_mis(body: dict):
+    from yoraito_reporting.mis_builder import build_workbook
+    from fastapi.responses import Response
+    rows = body.get("rows", [])
+    title = body.get("title", "MIS")
+    data = build_workbook(title, rows)
+    return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                   headers={"Content-Disposition": f"attachment; filename=mis.xlsx"})
+
+
+@app.post("/api/reports/board_pack")
+def gen_board_pack(body: dict):
+    from yoraito_reporting.board_pack import build_pdf
+    from fastapi.responses import Response
+    lines = body.get("lines", [])
+    title = body.get("title", "Board Pack")
+    commentary = body.get("commentary")
+    data = build_pdf(title, lines, commentary=commentary)
+    return Response(content=data, media_type="application/pdf",
+                   headers={"Content-Disposition": f"attachment; filename=board_pack.pdf"})
