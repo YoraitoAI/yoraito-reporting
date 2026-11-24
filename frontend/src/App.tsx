@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { AppShell, BarChart, LineChart, DataGrid, FileDrop } from '@yoraito/ui';
+import { AppShell, BarChart, LineChart, DataGrid } from '@yoraito/ui';
 import type { Column } from '@yoraito/ui';
 
 interface Kpi {
@@ -26,6 +26,8 @@ export default function App() {
   const [aiText, setAiText] = useState('');
   const [aiQuestion, setAiQuestion] = useState('');
   const [aiAnswer, setAiAnswer] = useState('');
+  const [tab, setTab] = useState('dashboard');
+  const [reportData, setReportData] = useState<any>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -84,38 +86,88 @@ export default function App() {
     setAiAnswer(JSON.stringify(d, null, 2));
   };
 
+  const loadReport = async (kind: string) => {
+    let url = '', body: any = {};
+    if (kind === 'trend') { url = '/api/trend'; body = { data: [{ period: '2026-01', value: 10 }, { period: '2026-02', value: 12 }, { period: '2026-03', value: 15 }] }; }
+    else if (kind === 'comparison') { url = '/api/comparison'; body = { entities: { A: { revenue: 100 }, B: { revenue: 200 } }, metric: 'revenue' }; }
+    else if (kind === 'forecast') { url = '/api/forecast'; body = { data: [{ period: '2026-01', value: 10 }, { period: '2026-02', value: 12 }], periods: 3 }; }
+    else if (kind === 'statements') { url = '/api/statements/profit_and_loss'; body = null; }
+    const r = body ? await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) : await fetch(url);
+    const d = await r.json();
+    setReportData({ kind, data: d });
+  };
+
   return (
-    <AppShell title="yoraito-reporting" nav={[{ label: 'Dashboard', href: '/', active: true }]} actions={<span>{status}</span>}>
-      <h1 style={{ fontSize: 20, marginBottom: 12 }}>KPI Dashboard</h1>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-        <input type="file" ref={fileRef} onChange={uploadFile} style={{ display: 'none' }} accept=".json" />
-        <button onClick={() => fileRef.current?.click()} style={{ padding: '6px 12px' }}>Upload JSON</button>
-        <button onClick={genMis} style={{ padding: '6px 12px' }}>Generate MIS</button>
-        <button onClick={genBoardPack} style={{ padding: '6px 12px' }}>Generate Board Pack</button>
+    <AppShell title="yoraito-reporting" nav={[
+      { label: 'Dashboard', href: '#', active: tab === 'dashboard' },
+      { label: 'Reports', href: '#', active: tab === 'reports' },
+      { label: 'AI', href: '#', active: tab === 'ai' },
+    ]} actions={<span>{status}</span>}>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+        <button onClick={() => setTab('dashboard')} style={{ padding: '4px 12px' }}>Dashboard</button>
+        <button onClick={() => setTab('reports')} style={{ padding: '4px 12px' }}>Reports</button>
+        <button onClick={() => setTab('ai')} style={{ padding: '4px 12px' }}>AI</button>
       </div>
-      {msg && <div style={{ marginBottom: 12, color: '#4ade80' }}>{msg}</div>}
-      <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
-        <button onClick={genCommentary} style={{ padding: '6px 12px' }}>AI Commentary</button>
-        <input value={aiQuestion} onChange={e => setAiQuestion(e.target.value)} placeholder="Ask a question..." style={{ padding: '6px 12px', flex: 1 }} />
-        <button onClick={runAiQuery} style={{ padding: '6px 12px' }}>AI Query</button>
-      </div>
-      {aiText && <div style={{ marginBottom: 12, padding: 12, border: '1px solid #334', borderRadius: 8, whiteSpace: 'pre-wrap' }}>{aiText}</div>}
-      {aiAnswer && <pre style={{ marginBottom: 12, padding: 12, border: '1px solid #334', borderRadius: 8, fontSize: 12, overflow: 'auto' }}>{aiAnswer}</pre>}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 16 }}>
-        <BarChart data={chartData} title="KPI overview" />
-        <LineChart data={chartData} title="KPI trend" />
-      </div>
-      <DataGrid rows={kpis as any} columns={columns} pageSize={10} onRowClick={(r: any) => setSelected(r as Kpi)} />
-      {selected && (
-        <div style={{ marginTop: 16, padding: 12, border: '1px solid #334', borderRadius: 8 }}>
-          <h2>Drill-down: {selected.code} — {selected.name}</h2>
-          <p style={{ fontSize: 12, color: '#999' }}>Formula: {selected.formula}</p>
-          <h3 style={{ fontSize: 14, marginTop: 8 }}>Lineage</h3>
-          {lineage.length === 0 ? <p>No lineage records.</p> : (
-            <ul>{lineage.map((l, i) => <li key={i}>{l.source_type}: {l.source_id} ({l.source_system})</li>)}</ul>
+
+      {tab === 'dashboard' && (
+        <>
+          <h1 style={{ fontSize: 20, marginBottom: 12 }}>KPI Dashboard</h1>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+            <input type="file" ref={fileRef} onChange={uploadFile} style={{ display: 'none' }} accept=".json" />
+            <button onClick={() => fileRef.current?.click()} style={{ padding: '6px 12px' }}>Upload JSON</button>
+            <button onClick={genMis} style={{ padding: '6px 12px' }}>Generate MIS</button>
+            <button onClick={genBoardPack} style={{ padding: '6px 12px' }}>Generate Board Pack</button>
+          </div>
+          {msg && <div style={{ marginBottom: 12, color: '#4ade80' }}>{msg}</div>}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 16 }}>
+            <BarChart data={chartData} title="KPI overview" />
+            <LineChart data={chartData} title="KPI trend" />
+          </div>
+          <DataGrid rows={kpis as any} columns={columns} pageSize={10} onRowClick={(r: any) => setSelected(r as Kpi)} />
+          {selected && (
+            <div style={{ marginTop: 16, padding: 12, border: '1px solid #334', borderRadius: 8 }}>
+              <h2>Drill-down: {selected.code} — {selected.name}</h2>
+              <p style={{ fontSize: 12, color: '#999' }}>Formula: {selected.formula}</p>
+              <h3 style={{ fontSize: 14, marginTop: 8 }}>Lineage</h3>
+              {lineage.length === 0 ? <p>No lineage records.</p> : (
+                <ul>{lineage.map((l, i) => <li key={i}>{l.source_type}: {l.source_id} ({l.source_system})</li>)}</ul>
+              )}
+              <button onClick={() => setSelected(null)} style={{ marginTop: 8 }}>Close</button>
+            </div>
           )}
-          <button onClick={() => setSelected(null)} style={{ marginTop: 8 }}>Close</button>
-        </div>
+        </>
+      )}
+
+      {tab === 'reports' && (
+        <>
+          <h1 style={{ fontSize: 20, marginBottom: 12 }}>Reports & Analysis</h1>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+            <button onClick={() => loadReport('trend')} style={{ padding: '6px 12px' }}>Trend Analysis</button>
+            <button onClick={() => loadReport('comparison')} style={{ padding: '6px 12px' }}>Comparison</button>
+            <button onClick={() => loadReport('forecast')} style={{ padding: '6px 12px' }}>Forecast</button>
+            <button onClick={() => loadReport('statements')} style={{ padding: '6px 12px' }}>P&L Statement</button>
+          </div>
+          {reportData && (
+            <pre style={{ padding: 12, border: '1px solid #334', borderRadius: 8, fontSize: 12, overflow: 'auto', maxHeight: 400 }}>
+              {JSON.stringify(reportData.data, null, 2)}
+            </pre>
+          )}
+        </>
+      )}
+
+      {tab === 'ai' && (
+        <>
+          <h1 style={{ fontSize: 20, marginBottom: 12 }}>AI Assistant</h1>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+            <button onClick={genCommentary} style={{ padding: '6px 12px' }}>AI Commentary</button>
+          </div>
+          {aiText && <div style={{ marginBottom: 12, padding: 12, border: '1px solid #334', borderRadius: 8, whiteSpace: 'pre-wrap' }}>{aiText}</div>}
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+            <input value={aiQuestion} onChange={e => setAiQuestion(e.target.value)} placeholder="Ask a question..." style={{ padding: '6px 12px', flex: 1 }} />
+            <button onClick={runAiQuery} style={{ padding: '6px 12px' }}>AI Query</button>
+          </div>
+          {aiAnswer && <pre style={{ marginBottom: 12, padding: 12, border: '1px solid #334', borderRadius: 8, fontSize: 12, overflow: 'auto', maxHeight: 300 }}>{aiAnswer}</pre>}
+        </>
       )}
     </AppShell>
   );

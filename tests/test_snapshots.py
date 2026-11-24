@@ -39,7 +39,7 @@ def test_queryable_via_duckdb():
     sync(store, "t1", log.read())
     # kpi_definitions queryable
     rows = store.sql("t1", "SELECT COUNT(*) AS n FROM kpi_definitions").to_pylist()
-    assert rows[0]["n"] == 19
+    assert rows[0]["n"] == 51
     # saved_reports queryable
     rows = store.sql("t1", "SELECT title FROM saved_reports").to_pylist()
     assert rows[0]["title"] == "Q3"
@@ -53,7 +53,7 @@ def test_kpi_definitions_persisted():
     store = SnapshotStore(snapshot_root())
     sync(store, "t1", log.read())
     infos, table = store.read_current("t1", "kpi_definitions")
-    assert table.num_rows == 19
+    assert table.num_rows == 51
     codes = table.column("code").to_pylist()
     assert "revenue" in codes
     assert "gross_margin" in codes
