@@ -25,6 +25,13 @@ from typing import Iterable
 from .budget import q2, to_decimal
 
 CASH_NAME = re.compile(r"\b(cash|bank|petty)\b", re.IGNORECASE)
+# a group or line is recognised by its words, not by one exact spelling ("Loans (Liability)", "Secured loan", "Fixed Assets - Net")
+LOAN_WORDS = re.compile(r"loan|borrowing|debenture|term debt|overdraft", re.IGNORECASE)
+FIXED_WORDS = re.compile(r"fixed asset|plant|machinery|equipment|furniture|vehicle|building|property|intangible|capital work", re.IGNORECASE)
+
+
+def _text(x: dict) -> str:
+    return f"{x.get('group') or ''} {x.get('line') or ''}"
 
 
 def is_cash(line: dict) -> bool:
@@ -48,10 +55,10 @@ def indirect_cash_flow(prev: list[dict], cur: list[dict], profit, depreciation=0
     not given the equity ledgers are taken as they are.
     """
     profit, dep = to_decimal(profit, "profit"), to_decimal(depreciation, "depreciation")
-    non_cash_ca = lambda x: x["section"] == "asset" and not is_cash(x) and (x.get("group") or "").lower() not in ("fixed assets",)  # noqa: E731
-    fixed = lambda x: x["section"] == "asset" and (x.get("group") or "").lower() == "fixed assets"  # noqa: E731
-    cur_liab = lambda x: x["section"] == "liability" and (x.get("group") or "").lower() != "loans"  # noqa: E731
-    loans = lambda x: x["section"] == "liability" and (x.get("group") or "").lower() == "loans"  # noqa: E731
+    fixed = lambda x: x["section"] == "asset" and not is_cash(x) and bool(FIXED_WORDS.search(_text(x)))  # noqa: E731
+    non_cash_ca = lambda x: x["section"] == "asset" and not is_cash(x) and not fixed(x)  # noqa: E731
+    loans = lambda x: x["section"] == "liability" and bool(LOAN_WORDS.search(_text(x)))  # noqa: E731
+    cur_liab = lambda x: x["section"] == "liability" and not loans(x)  # noqa: E731
     equity = lambda x: x["section"] == "equity"  # noqa: E731
     cash = lambda x: x["section"] == "asset" and is_cash(x)  # noqa: E731
 

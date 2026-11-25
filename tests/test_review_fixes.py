@@ -446,6 +446,24 @@ def test_a_coherent_monthly_series_gives_a_cash_flow_that_reconciles_exactly(cli
     assert res["checks"]["gate_open"] is True
 
 
+@pytest.mark.parametrize("group, line", [("Loans (Liability)", "Bank loan"), ("Non-current liabilities", "Term loan from HDFC"), ("Borrowings", "Working capital facility")])
+def test_loans_are_recognised_by_their_words_not_one_exact_group_name(group, line):
+    prev = [{"line": "Cash at bank", "section": "asset", "group": "Current assets", "amount": 100}, {"line": line, "section": "liability", "group": group, "amount": 60},
+            {"line": "Capital", "section": "equity", "group": "Equity", "amount": 40}]
+    cur = [{"line": "Cash at bank", "section": "asset", "group": "Current assets", "amount": 90}, {"line": line, "section": "liability", "group": group, "amount": 50},
+           {"line": "Capital", "section": "equity", "group": "Equity", "amount": 40}]
+    cf = indirect_cash_flow(prev, cur, profit=0)
+    assert cf["financing"] == D("-10.00") and cf["operating"] == D("0.00") and cf["unexplained"] == D("0.00")
+
+
+@pytest.mark.parametrize("group, line", [("Fixed Assets - Net", "Office equipment"), ("Non-current assets", "Plant and machinery"), ("Current Assets", "Delivery vehicle")])
+def test_fixed_assets_are_recognised_by_their_words(group, line):
+    prev = [{"line": "Cash at bank", "section": "asset", "group": "Current assets", "amount": 100}, {"line": line, "section": "asset", "group": group, "amount": 50}, {"line": "Capital", "section": "equity", "group": "Equity", "amount": 150}]
+    cur = [{"line": "Cash at bank", "section": "asset", "group": "Current assets", "amount": 80}, {"line": line, "section": "asset", "group": group, "amount": 70}, {"line": "Capital", "section": "equity", "group": "Equity", "amount": 150}]
+    cf = indirect_cash_flow(prev, cur, profit=0)
+    assert cf["investing"] == D("-20.00") and cf["operating"] == D("0.00") and cf["unexplained"] == D("0.00")
+
+
 def test_every_cash_flow_section_adds_up_on_screen():
     prev, cur = bs(100, 50, 200, 30, 100, 150, 40), bs(160, 60, 190, 40, 100, 150, 70)
     cf = indirect_cash_flow(prev, cur, profit=50, depreciation=10, prev_tb_profit=30, cur_tb_profit=50)
