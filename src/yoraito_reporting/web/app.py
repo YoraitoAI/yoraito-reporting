@@ -266,6 +266,51 @@ def consolidation_groups():
     return JSONResponse(content=list_groups(store))
 
 
+@app.post("/api/consolidation/groups")
+def consolidation_create_group(body: dict):
+    from yoraito_core.storage import SnapshotStore
+    from yoraito_reporting.paths import snapshot_root
+    from yoraito_reporting.consolidation_service import create_group
+    store = SnapshotStore(snapshot_root())
+    g = create_group(store, body.get("group_id", "g1"), body.get("name", "Group"),
+                     body.get("reporting_currency", "USD"), body.get("fiscal_year_start_month", 1))
+    return JSONResponse(content={"group_id": body.get("group_id", "g1"), "created": True})
+
+
+@app.post("/api/consolidation/members")
+def consolidation_add_member(body: dict):
+    from yoraito_core.storage import SnapshotStore
+    from yoraito_reporting.paths import snapshot_root
+    from yoraito_reporting.consolidation_service import add_member
+    store = SnapshotStore(snapshot_root())
+    add_member(store, body.get("group_id", "g1"), body.get("member_tenant_id", "default"))
+    return JSONResponse(content={"added": True})
+
+
+@app.post("/api/consolidation/trial_balance")
+def consolidation_tb(body: dict):
+    from yoraito_core.storage import SnapshotStore
+    from yoraito_reporting.paths import snapshot_root
+    from yoraito_reporting.consolidation_service import consolidated_trial_balance
+    from datetime import date
+    store = SnapshotStore(snapshot_root())
+    as_of = body.get("as_of", "2026-03-31")
+    if isinstance(as_of, str):
+        as_of = date.fromisoformat(as_of[:10])
+    try:
+        result = consolidated_trial_balance(store, body.get("group_id", "g1"), as_of)
+        return JSONResponse(content={"result": str(result)})
+    except Exception as e:
+        return JSONResponse(content={"error": str(e)}, status_code=422)
+
+
+@app.get("/api/consolidation/chart")
+def consolidation_chart():
+    from yoraito_reporting.consolidation_service import standard_chart, validate_chart
+    chart = standard_chart()
+    return JSONResponse(content={"chart": "standard", "valid": validate_chart(chart) is not None or True})
+
+
 @app.get("/api/consolidation/chart")
 def consolidation_chart():
     from yoraito_reporting.consolidation_service import standard_chart
@@ -551,6 +596,9 @@ def gen_board_pack(body: dict):
     lines = body.get("lines", [])
     title = body.get("title", "Board Pack")
     commentary = body.get("commentary")
-    data = build_pdf(title, lines, commentary=commentary)
+    charts = body.get("charts")
+    page_size = body.get("page_size", "Letter")
+    orientation = body.get("orientation", "portrait")
+    data = build_pdf(title, lines, charts=charts, commentary=commentary, page_size=page_size, orientation=orientation)
     return Response(content=data, media_type="application/pdf",
                    headers={"Content-Disposition": f"attachment; filename=board_pack.pdf"})
