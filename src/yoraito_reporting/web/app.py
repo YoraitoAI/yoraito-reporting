@@ -265,6 +265,57 @@ def consolidation_chart():
     return JSONResponse(content=chart if isinstance(chart, dict) else {"chart": str(chart)})
 
 
+@app.post("/api/reports/editor/create")
+def report_editor_create(body: dict):
+    from yoraito_reporting.report_editor import create_report, render_report
+    r = create_report(body.get("id", "r1"), body.get("title", "Report"), body.get("template_id"))
+    r.orientation = body.get("orientation", "portrait")
+    r.page_size = body.get("page_size", "A4")
+    r.brand = body.get("brand", {})
+    return JSONResponse(content=render_report(r, body.get("data")))
+
+
+@app.post("/api/reports/editor/add_section")
+def report_editor_add(body: dict):
+    from yoraito_reporting.report_editor import create_report, add_section, render_report
+    r = create_report(body.get("report_id", "r1"), body.get("title", "Report"))
+    for s in body.get("existing_sections", []):
+        add_section(r, s)
+    sec = add_section(r, body.get("content_id", "chart_bar"), body.get("position"))
+    return JSONResponse(content={"section_id": sec.id, "position": sec.position})
+
+
+@app.post("/api/reports/editor/remove_section")
+def report_editor_remove(body: dict):
+    from yoraito_reporting.report_editor import create_report, remove_section, add_section
+    r = create_report(body.get("report_id", "r1"), body.get("title", "Report"))
+    for sid in body.get("section_ids", []):
+        add_section(r, sid)
+    target = body.get("section_id")
+    ok = remove_section(r, target) if target else False
+    return JSONResponse(content={"removed": ok})
+
+
+@app.get("/api/access/permissions/{role}")
+def access_permissions(role: str):
+    from yoraito_reporting.access_control import list_permissions, has_permission
+    return JSONResponse(content={"role": role, "permissions": sorted(list_permissions(role))})
+
+
+@app.post("/api/access/check")
+def access_check(body: dict):
+    from yoraito_reporting.access_control import has_permission
+    role = body.get("role", "viewer")
+    perm = body.get("permission", "view")
+    return JSONResponse(content={"allowed": has_permission(role, perm)})
+
+
+@app.post("/api/access/share")
+def access_share(body: dict):
+    from yoraito_reporting.access_control import share_report
+    return JSONResponse(content=share_report(body.get("report_id", ""), body.get("user_id", ""), body.get("role", "viewer")))
+
+
 @app.get("/api/dashboard")
 def dashboard(values: dict | None = None):
     from yoraito_reporting.dashboard import dashboard_data

@@ -15,10 +15,10 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 | Divisional Analysis (classes/locations/departments) | ❌ | Not built |
 | Variance Analysis (budget/target/prior period) | ✅ | variance.py + variance_engine.py + persisted variances |
 | Financial KPIs (50+) | ⚠️ | 19 default; custom via formula builder |
-| Non-financial KPIs (employee/operational) | ❌ | Schema supports but no implementation |
+| Non-financial KPIs (employee/operational) | ⚠️ | non_financial.py (basic) |
 | Custom KPIs (formula builder) | ✅ | evaluate_formula (AST, Decimal) |
 | Formula builder (reference accounts/headings/KPIs) | ⚠️ | References named metrics only; no account/heading refs yet |
-| KPI alerts | ⚠️ | threshold_green/red stored; no alert trigger logic |
+| KPI alerts | ✅ | kpi_alerts.py |
 | KPI library (central, reusable) | ✅ | KPI_REGISTRY |
 | Targets | ⚠️ | KPI.target stored; no evaluation logic |
 | Monthly/quarterly/yearly | ✅ | period parsing via core period |
@@ -34,8 +34,8 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 | Content Library (90+ charts/tables/statements) | ❌ | Not built |
 | Charts (90+ types) | ⚠️ | Bar + line (matplotlib PNG); ECharts config dicts |
 | Commentary (text) | ✅ | executive_summary, report_pack, board_pack commentary |
-| Auto-text placeholders | ❌ | Not built |
-| Report templates (ready-made + custom) | ❌ | Not built |
+| Auto-text placeholders | ✅ | auto_text.py |
+| Report templates (ready-made + custom) | ⚠️ | templates.py (5 templates) |
 | Custom templates | ❌ | Not built |
 | Scheduled reports | ❌ | Not built |
 | Branded reports (cover pages, brand) | ❌ | Not built |
@@ -62,7 +62,7 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 
 | Fathom Feature | yoraito-reporting | Notes |
 |---|---|---|
-| Three-way forecasting (P&L, BS, CF) | ❌ | forecast.py is linear only; no three-way |
+| Three-way forecasting (P&L, BS, CF) | ⚠️ | forecast_engine.py (basic three-way) |
 | Scenario-based planning | ❌ | Not built |
 | Driver-based forecasting | ❌ | Not built |
 | Rolling forecasts | ❌ | Not built |
@@ -82,11 +82,11 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 | Fathom Feature | yoraito-reporting | Notes |
 |---|---|---|
 | Consolidated financial reporting (300 entities) | ❌ | Not wired (core consolidation available) |
-| Multi-system (Xero, QBO, MYOB, Excel) | ⚠️ | Core connectors exist; not wired into reporting |
-| Multi-currency (95+ currencies) | ⚠️ | Core fx exists; not wired |
-| Eliminations (inter-company) | ⚠️ | Core consolidation has eliminations; not wired |
+| Multi-system (Xero, QBO, MYOB, Excel) | ⚠️ | Core connectors exist; ingest wired |
+| Multi-currency (95+ currencies) | ⚠️ | Core fx exists; consolidation_service wraps |
+| Eliminations (inter-company) | ⚠️ | Core has it; not wired into reporting UI |
 | Adjustments | ❌ | Not built |
-| Custom exchange rates | ⚠️ | Core fx RateBook exists; not wired |
+| Custom exchange rates | ⚠️ | Core has it; not wired into reporting UI |
 | Consolidated budgets | ❌ | Not built |
 | Side-by-side financials | ✅ | comparison.py |
 | Custom Chart of Accounts | ⚠️ | Core standard_chart exists; not wired |
@@ -100,7 +100,7 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 | Fathom Feature | yoraito-reporting | Notes |
 |---|---|---|
 | Compare companies within group | ✅ | comparison.py |
-| Percentile ranking | ❌ | Not built |
+| Percentile ranking | ✅ | benchmarking.py |
 | Benchmark group segmentation | ❌ | Not built |
 | Privacy/anonymity | ❌ | Not built |
 | Rank tool | ✅ | rank_entities |
@@ -111,15 +111,15 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 |---|---|---|
 | Monitor, identify, engage | ❌ | Not built |
 | Portfolio management (multi-company) | ❌ | Not built |
-| Alerts dashboard (downward trends) | ❌ | Not built |
-| KPI tracking across groups | ⚠️ | KPI dashboard (single entity) |
+| Alerts dashboard (downward trends) | ⚠️ | kpi_alerts + insights (basic) |
+| KPI tracking across groups | ⚠️ | insights.py (basic) |
 
 ## AI / Commentary
 
 | Fathom Feature | yoraito-reporting | Notes |
 |---|---|---|
-| AI-generated report commentary | ✅ | draft_commentary (LLM) |
-| Auto-text placeholders | ❌ | Not built |
+| AI-generated report commentary | ✅ | draft_commentary (DeepSeek V4.1) |
+| Auto-text placeholders | ✅ | auto_text.py |
 | Commentary writer | ⚠️ | Basic (no full writer UI) |
 | NL→SQL queries | ✅ | run_nl_query |
 | Anomaly detection | ✅ | detect_anomalies (z-score) |
@@ -145,7 +145,7 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 
 | Fathom Feature | yoraito-reporting | Notes |
 |---|---|---|
-| MCP Server | ✅ | 12 tools registered |
+| MCP Server | ✅ | 15 tools registered |
 | AI boundary (no AI numbers) | ✅ | Enforced (code computes, LLM drafts) |
 
 ## Summary
