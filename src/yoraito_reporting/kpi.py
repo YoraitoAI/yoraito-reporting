@@ -153,9 +153,9 @@ def default_kpis() -> list[KPI]:
         # Efficiency
         KPI("ar", "Accounts Receivable", "ar", "efficiency", "currency", importance=4, glossary="Outstanding customer invoices"),
         KPI("ap", "Accounts Payable", "ap", "efficiency", "currency", importance=4, glossary="Outstanding supplier invoices"),
-        KPI("dso", "Days Sales Outstanding", "ar / revenue * 365", "efficiency", "days", importance=4, glossary="Average days to collect receivables"),
-        KPI("dpo", "Days Payable Outstanding", "ap / cogs * 365", "efficiency", "days", importance=4, glossary="Average days to pay suppliers"),
-        KPI("dio", "Days Inventory Outstanding", "inventory / cogs * 365", "efficiency", "days", importance=3, glossary="Average days inventory held"),
+        KPI("dso", "Days Sales Outstanding", "ar / revenue * days", "efficiency", "days", importance=4, glossary="Average days to collect receivables"),
+        KPI("dpo", "Days Payable Outstanding", "ap / cogs * days", "efficiency", "days", importance=4, glossary="Average days to pay suppliers"),
+        KPI("dio", "Days Inventory Outstanding", "inventory / cogs * days", "efficiency", "days", importance=3, glossary="Average days inventory held"),
         KPI("asset_turnover", "Asset Turnover", "revenue / total_assets", "efficiency", "ratio", importance=3, glossary="Revenue / total assets"),
         KPI("inventory_turnover", "Inventory Turnover", "cogs / inventory", "efficiency", "ratio", importance=3, glossary="COGS / inventory"),
         KPI("receivables_turnover", "Receivables Turnover", "revenue / ar", "efficiency", "ratio", importance=3, glossary="Revenue / accounts receivable"),

@@ -150,6 +150,7 @@ async function analyze() {
 /* ============================== shell ============================== */
 const NAV = [
   ['overview', 'Overview', ['M4 12 12 4l8 8', 'M6 10v9h12v-9'], 'view'],
+  ['score', 'Scorecard', ['M4 17a8 8 0 0 1 16 0', 'M12 17l4-5', 'M4 20h16'], 'view'],
   ['pl', 'P&L: budget vs actual', ['M5 19V10', 'M12 19V5', 'M19 19v-6'], 'view'],
   ['analysis', 'Analysis', ['M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12z', 'M15.5 15.5 20 20'], 'view'],
   ['bs', 'Balance sheet', ['M5 20V9', 'M10 20V5', 'M15 20v-8', 'M20 20V7'], 'view'],
@@ -161,7 +162,7 @@ const NAV = [
   ['data', 'Data', ['M12 4v11', 'M8 11.5 12 15.5l4-4', 'M5 18v1h14v-1'], 'view'],
   ['users', 'Users', ['M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5', 'M17 8v5M14.5 10.5h5'], 'users'],
 ];
-const TITLES = {overview: 'Overview', pl: 'P&L: budget vs actual', analysis: 'Analysis', fx: 'Revenue: volume vs exchange rate', bs: 'Balance sheet', cf: 'Cash flow', checks: 'Reliability checks',
+const TITLES = {overview: 'Overview', score: 'Business scorecard', pl: 'P&L: budget vs actual', analysis: 'Analysis', fx: 'Revenue: volume vs exchange rate', bs: 'Balance sheet', cf: 'Cash flow', checks: 'Reliability checks',
                 reports: 'Reports', review: 'Review & sign-off', data: 'Data', users: 'Users', account: 'My account'};
 
 function renderShell() {
@@ -211,7 +212,7 @@ function parseHash() {
   return {name: name || 'overview', param: rest.length ? decodeURIComponent(rest.join('/')) : null};
 }
 
-const VIEWS = () => ({overview: viewOverview, pl: viewPL, analysis: viewAnalysis, fx: viewFX, bs: viewBS, cf: viewCF, checks: viewChecks, reports: viewReports, review: viewReview, data: viewData, users: viewUsers, account: viewAccount});
+const VIEWS = () => ({overview: viewOverview, score: viewScore, pl: viewPL, analysis: viewAnalysis, fx: viewFX, bs: viewBS, cf: viewCF, checks: viewChecks, reports: viewReports, review: viewReview, data: viewData, users: viewUsers, account: viewAccount});
 function route() {
   if (!S.user || !$('view')) return;
   let {name, param} = parseHash();
@@ -399,6 +400,79 @@ function viewChecks() {
 
 /* ============================== Balance sheet and cash flow ============================== */
 const sumOf = (list, f = x => x.amount) => list.reduce((a, x) => a + Number(f(x) || 0), 0);
+/* ============================== scorecard: the view a CEO opens first ============================== */
+const KPI_FMT = {percent: v => Number(v).toFixed(1) + '%', ratio: v => Number(v).toFixed(2), days: v => Number(v).toFixed(1) + ' days', months: v => Number(v).toFixed(1) + ' months', currency: v => fmt(v)};
+const showKpi = (c, v) => v == null ? '—' : KPI_FMT[c.unit](v);
+const deltaKpi = c => c.change == null ? 'no earlier month to compare' : (Number(c.change) === 0 ? 'unchanged' : (Number(c.change) > 0 ? '+' : '') + (c.unit === 'currency' ? fmt(c.change) : c.unit === 'percent' ? Number(c.change).toFixed(1) + ' pts' : c.unit === 'ratio' ? Number(c.change).toFixed(2) : Number(c.change).toFixed(1)) + ' vs last month');
+const toneKpi = c => c.status === 'good' ? 'ok' : c.status === 'bad' ? 'bad' : c.status === 'watch' ? 'warn' : c.better === true ? 'ok' : c.better === false ? 'warn' : '';
+function spark(values) {
+  const pts = values.map((v, i) => v == null ? null : [i, Number(v)]).filter(Boolean);
+  if (pts.length < 2) return null;
+  const W = 120, H = 30, lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1])), x = i => 3 + i / (values.length - 1) * (W - 6), y = v => hi === lo ? H / 2 : H - 4 - (v - lo) / (hi - lo) * (H - 8);
+  const root = svg('svg', {class: 'spark', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'trend over the months'});
+  root.append(svg('polyline', {points: pts.map(p => x(p[0]) + ',' + y(p[1])).join(' '), fill: 'none', stroke: '#4361ee', 'stroke-width': 2, 'stroke-linejoin': 'round'}),
+    svg('circle', {cx: x(pts[pts.length - 1][0]), cy: y(pts[pts.length - 1][1]), r: 3, fill: '#4361ee'}));
+  return root;
+}
+
+function viewScore() {
+  const sc = S.res.scorecard;
+  if (!sc) return el('div', {class: 'card'}, stateBox('No monthly figures yet', 'The scorecard compares months. Upload a trial balance for each month on the Data page.', el('a', {class: 'btn', href: '#/data'}, 'Go to Data')));
+  const by = code => sc.cards.find(c => c.code === code), pctF = v => Number(v).toFixed(1) + '%', daysF = v => Number(v).toFixed(1) + ' d', hasAny = code => by(code).series.some(v => v != null);
+  const num = (code, i) => by(code).series[i] == null ? 0 : Number(by(code).series[i]);
+  const tile = (code, label, sub) => { const c = by(code); return el('div', {class: 'kpi ' + toneKpi(c), title: c.meaning + (c.rule ? ' · Rule of thumb: ' + c.rule : '')},
+    el('span', {}, label || c.name), el('b', {}, showKpi(c, c.value)), el('small', {}, sub || deltaKpi(c)), spark(c.series)); };
+  const cash = by('cash'), cover = by('cash_cover');
+  const steps = sc.bridge.slice(0, 6), rest = sc.bridge.slice(6).reduce((a, s) => a + Number(s.value), 0);
+  const bridge = sc.previous_month && sc.previous_profit != null ? [{label: sc.previous_month + ' profit', value: sc.previous_profit, kind: 'total'}, ...steps.map(s => ({label: s.label, value: s.value})),
+    ...(Math.abs(rest) > 0.004 ? [{label: 'Everything else', value: rest}] : []), {label: sc.month + ' profit', value: sc.profit, kind: 'total'}] : null;
+  const exp = new Map();
+  for (const l of S.data.lines) { const cell = (l.months || {})[sc.month]; if (l.section === 'expense' && cell && Number(cell.actual) > 0) exp.set(l.group || 'Other expenses', (exp.get(l.group || 'Other expenses') || 0) + Number(cell.actual)); }
+  const sections = [...new Set(sc.cards.map(c => c.section))];
+  return el('div', {},
+    el('div', {class: 'banner info'}, el('b', {}, sc.month + (sc.previous_month ? ' compared with ' + sc.previous_month : '') + '. '),
+      'Every figure is worked out by code from your trial balances. Colours follow common rules of thumb, shown on hover and in the table below; they are a prompt to look, not a verdict.'),
+    sc.has_balance_sheet ? null : el('div', {class: 'banner warn'}, 'No balance sheet for this month, so the cash, liquidity and working-capital measures are blank. Upload this month’s trial balance on the Data page.'),
+    el('div', {class: 'kpis'},
+      tile('revenue_growth', 'Revenue growth'), tile('gross_margin', 'Gross margin'), tile('ebitda', 'EBITDA', by('ebitda_margin').value == null ? deltaKpi(by('ebitda')) : pctF(by('ebitda_margin').value) + ' of revenue'),
+      tile('net_profit_margin', 'Net profit margin'),
+      el('div', {class: 'kpi ' + toneKpi(cover), title: cover.meaning + ' · Rule of thumb: ' + cover.rule}, el('span', {}, 'Cash and bank'), el('b', {}, showKpi(cash, cash.value)),
+        el('small', {}, cover.value == null ? deltaKpi(cash) : 'pays ' + Number(cover.value).toFixed(1) + ' months of costs'), spark(cash.series)),
+      tile('current_ratio', 'Current ratio')),
+    el('div', {class: 'grid2'},
+      chartCard('What changed profit', sc.previous_month ? `${sc.previous_month} profit to ${sc.month} profit, one step per kind of income or cost.` : 'Needs two months.',
+        bridge && sc.bridge.length ? chartWaterfall(bridge) : stateBox('Nothing to compare yet', 'Add the next month’s trial balance to see what moved profit.')),
+      chartCard('Margins over time', 'Gross, EBITDA and net profit as a share of revenue.', sc.months.length > 1 ? [chartBars({labels: sc.months, vf: pctF, series: [
+        ...(hasAny('gross_margin') ? [{name: 'Gross margin', kind: 'line', color: '#4361ee', values: sc.months.map((_, i) => num('gross_margin', i))}] : []),
+        {name: 'EBITDA margin', kind: 'line', color: '#0aa3c2', values: sc.months.map((_, i) => num('ebitda_margin', i))},
+        {name: 'Net profit margin', kind: 'line', color: '#8e44ad', values: sc.months.map((_, i) => num('net_profit_margin', i))}]}),
+        legend(...[hasAny('gross_margin') ? ['#4361ee', 'Gross margin'] : null, ['#0aa3c2', 'EBITDA margin'], ['#8e44ad', 'Net profit margin']].filter(Boolean))] : stateBox('One month so far', 'A trend needs at least two months.'))),
+    el('div', {class: 'grid2'},
+      chartCard('Cash and working capital', 'Cash and bank balance (bars) and working capital (line) at each month end.', sc.has_balance_sheet && hasAny('cash') ? [chartBars({labels: sc.months, series: [
+        {name: 'Cash and bank', color: '#4361ee', values: sc.months.map((_, i) => num('cash', i))}, {name: 'Working capital', kind: 'line', color: '#8e44ad', values: sc.months.map((_, i) => num('working_capital', i))}]}),
+        legend(['#4361ee', 'Cash and bank'], ['#8e44ad', 'Working capital'])] : stateBox('No balance sheets yet', 'Upload trial balances to see cash and working capital.')),
+      chartCard('Days to collect and pay', 'How long customers take to pay, how long you take to pay suppliers, and how long stock sits.', hasAny('dso') && sc.months.length > 1 ? [chartBars({labels: sc.months, vf: daysF, series: [
+        {name: 'Days to collect', kind: 'line', color: '#4361ee', values: sc.months.map((_, i) => num('dso', i))}, {name: 'Days to pay suppliers', kind: 'line', color: '#0aa3c2', values: sc.months.map((_, i) => num('dpo', i))},
+        ...(hasAny('dio') ? [{name: 'Days of stock', kind: 'line', color: '#e67e22', values: sc.months.map((_, i) => num('dio', i))}] : [])]}),
+        legend(['#4361ee', 'Days to collect'], ['#0aa3c2', 'Days to pay suppliers'], ...(hasAny('dio') ? [['#e67e22', 'Days of stock']] : []))] : stateBox('Not enough data', 'Needs receivables and payables in at least two months of trial balances.'))),
+    el('div', {class: 'grid2'},
+      chartCard('Where the money went', sc.month + ' costs by group.', exp.size ? chartDonut([...exp].map(([label, value]) => ({label, value}))) : stateBox('No costs this month', 'There are no expense amounts for this month.')),
+      el('div', {class: 'card'}, el('h2', {}, 'How to read this'), el('p', {class: 'sub'}, 'A short guide for someone who is not an accountant.'),
+        el('ul', {class: 'guide'},
+          el('li', {}, el('b', {}, 'Growth '), 'says whether sales are rising or falling against last month.'),
+          el('li', {}, el('b', {}, 'Margins '), 'say how much of each rupee or dollar of sales is left after costs. Falling margin with rising sales means costs are growing faster than sales.'),
+          el('li', {}, el('b', {}, 'Cash cover '), 'is how many months of running costs the bank balance would pay if sales stopped.'),
+          el('li', {}, el('b', {}, 'Current ratio '), 'compares what you can turn into cash soon with what you owe soon. Below 1 means bills due are bigger than the money coming.'),
+          el('li', {}, el('b', {}, 'Days to collect '), 'is how long customers take to pay. If it climbs, profit is turning into unpaid invoices instead of cash.')))),
+    el('div', {class: 'card'}, el('div', {class: 'row', style: 'margin-bottom:8px'}, el('h2', {class: 'grow'}, 'Every measure'),
+      exportBtn((S.ws.active_id || 'report') + '-scorecard-' + sc.month + '.csv', () => [['Section', 'Measure', 'Unit', sc.month, sc.previous_month || '', 'Change', 'How it is worked out'], ...sc.cards.map(c => [c.section, c.name, c.unit, c.value ?? '', c.previous ?? '', c.change ?? '', c.formula])])),
+      el('div', {class: 'tablewrap'}, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Measure'), el('th', {class: 'num'}, sc.month), el('th', {class: 'num'}, sc.previous_month || 'Last month'), el('th', {class: 'num'}, 'Change'), el('th', {}, 'Signal'), el('th', {}, 'What it means and how it is worked out'))),
+        el('tbody', {}, sections.flatMap(sec => [el('tr', {class: 'total'}, el('td', {colspan: 6}, sec)), ...sc.cards.filter(c => c.section === sec).map(c => el('tr', {},
+          el('td', {style: 'padding-left:28px'}, c.name), el('td', {class: 'num'}, showKpi(c, c.value)), el('td', {class: 'num'}, showKpi(c, c.previous)), el('td', {class: 'num'}, c.change == null ? '—' : (Number(c.change) > 0 ? '+' : '') + (c.unit === 'currency' ? fmt(c.change) : Number(c.change).toFixed(c.unit === 'ratio' ? 2 : 1))),
+          el('td', {}, c.status !== 'none' ? pill(c.status === 'good' ? 'ok' : c.status === 'bad' ? 'fail' : 'warn', c.status === 'good' ? 'Good' : c.status === 'bad' ? 'Weak' : 'Watch') : c.better == null ? '' : pill(c.better ? 'ok' : 'warn', c.better ? 'Better' : 'Worse')),
+          el('td', {class: 'muted', style: 'font-size:.82rem'}, c.meaning + (c.meaning.endsWith('.') ? '' : '.'), c.rule ? ' Rule of thumb: ' + c.rule + '.' : '', el('code', {style: 'display:block;color:#6b7090'}, c.formula))))]))))));
+}
+
 function notFromTB(what) {
   return el('div', {class: 'card'}, stateBox('No ' + what, 'This is built from trial balances: upload one for each month on the Data page.'), el('p', {style: 'text-align:center'}, el('a', {class: 'btn', href: '#/data'}, 'Go to Data')));
 }
@@ -491,7 +565,8 @@ const legendOf = series => legend(...series.map(s => [s.color, s.name]));
 const chartCard = (title, sub, ...kids) => el('div', {class: 'card chartcard'}, el('h2', {}, title), sub ? el('p', {class: 'sub'}, sub) : null, ...kids);
 
 /* bars (grouped or stacked), lines and areas on a shared axis */
-function chartBars({labels, series, stacked = false, height = 250}) {
+function chartBars({labels, series, stacked = false, height = 250, vf = null}) {
+  const f = vf || fmt, ax = vf || axisFmt;                                      // vf formats the axis and the tooltips: percentages and days are not money
   const W = 640, H = height, L = 56, R = 14, T = 16, B = 30, w = W - L - R, h = H - T - B;
   const root = svg('svg', {class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': series.map(s => s.name).join(', ') + ' by ' + labels.join(', ')});
   const bars = series.filter(s => (s.kind || 'bar') === 'bar'), lines = series.filter(s => s.kind === 'line' || s.kind === 'area');
@@ -503,7 +578,7 @@ function chartBars({labels, series, stacked = false, height = 250}) {
     for (const s of lines) { const v = Number(s.values[i] || 0); lo = Math.min(lo, v); hi = Math.max(hi, v); }
   });
   const sc = niceScale(lo, hi), y = v => T + h - ((v - sc.lo) / (sc.hi - sc.lo)) * h, zero = y(0);
-  for (const t of sc.ticks) root.append(svg('line', {x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: t === 0 ? '#9aa0bd' : '#e3e5f0'}), svg('text', {x: L - 6, y: y(t) + 3, 'text-anchor': 'end'}, axisFmt(t)));
+  for (const t of sc.ticks) root.append(svg('line', {x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: t === 0 ? '#9aa0bd' : '#e3e5f0'}), svg('text', {x: L - 6, y: y(t) + 3, 'text-anchor': 'end'}, ax(t)));
   const slot = w / Math.max(1, labels.length), cx = i => L + slot * i + slot / 2, groupW = Math.min(slot * 0.74, stacked ? 56 : 40 * Math.max(1, bars.length));
   const posAcc = labels.map(() => 0), negAcc = labels.map(() => 0);
   bars.forEach((s, si) => labels.forEach((lab, i) => {
@@ -512,13 +587,13 @@ function chartBars({labels, series, stacked = false, height = 250}) {
     let top, bottom;
     if (stacked) { if (v >= 0) { bottom = y(posAcc[i]); posAcc[i] += v; top = y(posAcc[i]); } else { top = y(negAcc[i]); negAcc[i] += v; bottom = y(negAcc[i]); } }
     else { top = Math.min(y(v), zero); bottom = Math.max(y(v), zero); }
-    root.append(svg('rect', {x: x + 0.5, y: top, width: Math.max(1, bw - 1), height: Math.max(1, bottom - top), fill: s.color, rx: 2}, svg('title', {}, `${lab} · ${s.name}: ${fmt(v)}`)));
+    root.append(svg('rect', {x: x + 0.5, y: top, width: Math.max(1, bw - 1), height: Math.max(1, bottom - top), fill: s.color, rx: 2}, svg('title', {}, `${lab} · ${s.name}: ${f(v)}`)));
   }));
   lines.forEach(s => {
     const pts = labels.map((_, i) => [cx(i), y(Number(s.values[i] || 0))]);
     if (s.kind === 'area') root.append(svg('path', {d: `M${pts[0][0]} ${zero} ` + pts.map(p => `L${p[0]} ${p[1]}`).join(' ') + ` L${pts[pts.length - 1][0]} ${zero} Z`, fill: s.color, 'fill-opacity': 0.14}));
     root.append(svg('polyline', {points: pts.map(p => p.join(',')).join(' '), fill: 'none', stroke: s.color, 'stroke-width': 2.5, 'stroke-linejoin': 'round'}));
-    pts.forEach((p, i) => root.append(svg('circle', {cx: p[0], cy: p[1], r: 3.6, fill: '#fff', stroke: s.color, 'stroke-width': 2}, svg('title', {}, `${labels[i]} · ${s.name}: ${fmt(s.values[i])}`))));
+    pts.forEach((p, i) => root.append(svg('circle', {cx: p[0], cy: p[1], r: 3.6, fill: '#fff', stroke: s.color, 'stroke-width': 2}, svg('title', {}, `${labels[i]} · ${s.name}: ${f(s.values[i])}`))));
   });
   const every = Math.ceil(labels.length / 9);
   labels.forEach((lab, i) => { if (i % every === 0) root.append(svg('text', {x: cx(i), y: H - 10, 'text-anchor': 'middle'}, trunc(lab, 12))); });

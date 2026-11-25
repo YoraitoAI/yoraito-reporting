@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from yoraito_reporting import analysis, auth, budget, cashflow, checks, executive_summary, mis_report, revenue_fx, tb_mapping, trial_balance
+from yoraito_reporting import analysis, auth, budget, cashflow, checks, executive_summary, health, mis_report, revenue_fx, tb_mapping, trial_balance
 from yoraito_reporting.datasets import DatasetError, DatasetStore
 from yoraito_reporting.events import EventLog
 from yoraito_reporting.review import ReviewError, ReviewStore, data_hash
@@ -334,6 +334,7 @@ def run_analysis(data: dict) -> dict:
             out["cash_flow"] = {"period": cur_key, "previous_period": out["balance_sheet"]["previous_period"],
                                 **cashflow.indirect_cash_flow(prev["bs_lines"], cur["bs_lines"], cur.get("period_profit", 0), cur.get("depreciation", 0),
                                                               _tb_profit(prev), _tb_profit(cur))}
+    out["scorecard"] = health.scorecard(data, (picked or months or [""])[-1] if months else None)
     out["checks"] = checks.run_battery(check_input)
     out["narrative"] = executive_summary.narrative(
         bva, picked or months, data.get("client_name", ""), data.get("symbol", ""), data.get("style", "standard"),
@@ -341,10 +342,7 @@ def run_analysis(data: dict) -> dict:
     return out
 
 
-def _tb_profit(entry: dict) -> Decimal:
-    """The profit a trial balance carried in its own income and expense accounts: its equity total less the equity ledgers."""
-    ledgers = sum((budget.to_decimal(x["amount"]) for x in entry.get("bs_lines", []) if x.get("section") == "equity"), Decimal(0))
-    return budget.to_decimal((entry.get("balance_sheet") or {}).get("equity", 0)) - ledgers
+_tb_profit = cashflow.tb_profit
 
 
 @router.get("/api/insights/demo")

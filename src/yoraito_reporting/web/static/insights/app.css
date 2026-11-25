@@ -120,3 +120,7 @@ label.inline { display:flex; align-items:center; gap:6px; font-size:.86rem; colo
 .dropzone { border:2px dashed #b9c0e6; border-radius:12px; padding:30px; text-align:center; background:var(--brand-l); cursor:pointer; transition:.15s; } .dropzone:hover, .dropzone.over { background:#dfe5ff; border-color:var(--brand); } .dropzone b { color:var(--brand); }
 tr.review td { background:#fffaf0; } .tbpreview .kpi { padding:10px 14px; } td input[type=text] { width:100%; min-width:130px; padding:5px 8px; font-size:.84rem; } td select { padding:5px 8px; font-size:.84rem; }
 @media print { .tiles { grid-template-columns:1fr 1fr; } svg.chart { max-height:260px; } }
+
+/* scorecard */
+.kpi .spark { display:block; width:100%; height:30px; margin-top:8px; }
+ul.guide { margin:0; padding-left:18px; font-size:.86rem; line-height:1.55; color:#3b3f58; } ul.guide li { margin-bottom:6px; }

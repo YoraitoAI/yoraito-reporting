@@ -82,3 +82,9 @@ def indirect_cash_flow(prev: list[dict], cur: list[dict], profit, depreciation=0
     ]
     return {"rows": rows, "operating": q2(operating), "investing": q2(investing), "financing": q2(financing), "net_change": q2(net),
             "opening_cash": q2(_total(prev, cash)), "closing_cash": q2(_total(cur, cash)), "actual_change": q2(actual), "unexplained": q2(actual - net)}
+
+
+def tb_profit(entry: dict) -> Decimal:
+    """The profit a trial balance carried in its own income and expense accounts: its equity total less the equity ledgers."""
+    ledgers = sum((to_decimal(x["amount"]) for x in entry.get("bs_lines", []) if x.get("section") == "equity"), Decimal(0))
+    return to_decimal((entry.get("balance_sheet") or {}).get("equity", 0)) - ledgers
