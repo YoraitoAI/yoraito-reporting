@@ -26,6 +26,8 @@ export default function App() {
   const [savedReports, setSavedReports] = useState<string[]>([]);
   const [contentFilter, setContentFilter] = useState('');
   const [contentPage, setContentPage] = useState(0);
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [previewMode, setPreviewMode] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -109,13 +111,8 @@ export default function App() {
     setReportData({ kind, data: d });
   };
 
-  const addSection = (contentId: string) => {
-    setReportSections(prev => [...prev, contentId]);
-  };
-
-  const removeSection = (idx: number) => {
-    setReportSections(prev => prev.filter((_, i) => i !== idx));
-  };
+  const addSection = (contentId: string) => setReportSections(prev => [...prev, contentId]);
+  const removeSection = (idx: number) => setReportSections(prev => prev.filter((_, i) => i !== idx));
 
   const moveUp = (idx: number) => {
     if (idx === 0) return;
@@ -134,6 +131,20 @@ export default function App() {
       return arr;
     });
   };
+
+  const onDragStart = (idx: number) => setDragIdx(idx);
+  const onDragOver = (e: React.DragEvent, idx: number) => {
+    e.preventDefault();
+    if (dragIdx === null || dragIdx === idx) return;
+    setReportSections(prev => {
+      const arr = [...prev];
+      const [moved] = arr.splice(dragIdx, 1);
+      arr.splice(idx, 0, moved);
+      setDragIdx(idx);
+      return arr;
+    });
+  };
+  const onDragEnd = () => setDragIdx(null);
 
   const saveReport = async () => {
     const r = await fetch('/api/reports/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'my_report', title: reportTitle, sections: reportSections, orientation, page_size: pageSize, brand: { company_name: brandName } }) });
@@ -228,7 +239,7 @@ export default function App() {
 
       {tab === 'editor' && (
         <>
-          <h1 style={{ fontSize: 20, marginBottom: 12 }}>Report Editor</h1>
+          <h1 style={{ fontSize: 20, marginBottom: 12 }}>Report Editor (Drag & Drop)</h1>
           <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
             <input value={reportTitle} onChange={e => setReportTitle(e.target.value)} placeholder="Report title" style={{ padding: '6px 12px' }} />
             <select value={orientation} onChange={e => setOrientation(e.target.value)} style={{ padding: '6px 12px' }}>
@@ -267,10 +278,22 @@ export default function App() {
               </div>
             </div>
             <div style={{ flex: 1 }}>
-              <h3 style={{ fontSize: 14, marginBottom: 8 }}>Report Sections ({reportSections.length})</h3>
+              <h3 style={{ fontSize: 14, marginBottom: 8 }}>Report Sections ({reportSections.length}) — drag to reorder</h3>
               {reportSections.length === 0 && <p style={{ color: '#999' }}>Add sections from the content library.</p>}
               {reportSections.map((s, i) => (
-                <div key={i} style={{ display: 'flex', gap: 8, marginBottom: 4, alignItems: 'center', padding: 8, border: '1px solid #334', borderRadius: 4 }}>
+                <div
+                  key={i}
+                  draggable
+                  onDragStart={() => onDragStart(i)}
+                  onDragOver={(e) => onDragOver(e, i)}
+                  onDragEnd={onDragEnd}
+                  style={{
+                    display: 'flex', gap: 8, marginBottom: 4, alignItems: 'center', padding: 8,
+                    border: dragIdx === i ? '2px solid #4ade80' : '1px solid #334',
+                    borderRadius: 4, cursor: 'grab', background: dragIdx === i ? '#1a2e1a' : 'transparent',
+                  }}
+                >
+                  <span style={{ color: '#666', fontSize: 12 }}>☰</span>
                   <span style={{ flex: 1, fontSize: 12 }}>{s}</span>
                   <button onClick={() => moveUp(i)} style={{ padding: '2px 6px' }}>↑</button>
                   <button onClick={() => moveDown(i)} style={{ padding: '2px 6px' }}>↓</button>
