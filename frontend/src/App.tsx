@@ -17,6 +17,13 @@ interface LineageRow {
   source_system?: string;
 }
 
+interface ContentItem {
+  id: string;
+  type: string;
+  name: string;
+  description?: string;
+}
+
 export default function App() {
   const [kpis, setKpis] = useState<Kpi[]>([]);
   const [status, setStatus] = useState('loading');
@@ -28,11 +35,15 @@ export default function App() {
   const [aiAnswer, setAiAnswer] = useState('');
   const [tab, setTab] = useState('dashboard');
   const [reportData, setReportData] = useState<any>(null);
+  const [contentLib, setContentLib] = useState<ContentItem[]>([]);
+  const [reportSections, setReportSections] = useState<string[]>([]);
+  const [reportTitle, setReportTitle] = useState('My Report');
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     fetch('/api/health').then(r => r.json()).then(d => setStatus(`ok v${d.version}`)).catch(() => setStatus('error'));
     fetch('/api/kpis').then(r => r.json()).then(setKpis).catch(() => {});
+    fetch('/api/content_library').then(r => r.json()).then(setContentLib).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -101,15 +112,34 @@ export default function App() {
     setReportData({ kind, data: d });
   };
 
+  const addSection = (contentId: string) => {
+    setReportSections(prev => [...prev, contentId]);
+  };
+
+  const removeSection = (idx: number) => {
+    setReportSections(prev => prev.filter((_, i) => i !== idx));
+  };
+
+  const moveUp = (idx: number) => {
+    if (idx === 0) return;
+    setReportSections(prev => {
+      const arr = [...prev];
+      [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+      return arr;
+    });
+  };
+
   return (
     <AppShell title="yoraito-reporting" nav={[
       { label: 'Dashboard', href: '#', active: tab === 'dashboard' },
       { label: 'Reports', href: '#', active: tab === 'reports' },
+      { label: 'Editor', href: '#', active: tab === 'editor' },
       { label: 'AI', href: '#', active: tab === 'ai' },
     ]} actions={<span>{status}</span>}>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
         <button onClick={() => setTab('dashboard')} style={{ padding: '4px 12px' }}>Dashboard</button>
         <button onClick={() => setTab('reports')} style={{ padding: '4px 12px' }}>Reports</button>
+        <button onClick={() => setTab('editor')} style={{ padding: '4px 12px' }}>Report Editor</button>
         <button onClick={() => setTab('ai')} style={{ padding: '4px 12px' }}>AI</button>
       </div>
 
@@ -160,6 +190,32 @@ export default function App() {
               {JSON.stringify(reportData.data, null, 2)}
             </pre>
           )}
+        </>
+      )}
+
+      {tab === 'editor' && (
+        <>
+          <h1 style={{ fontSize: 20, marginBottom: 12 }}>Report Editor</h1>
+          <div style={{ marginBottom: 12 }}>
+            <input value={reportTitle} onChange={e => setReportTitle(e.target.value)} placeholder="Report title" style={{ padding: '6px 12px', marginRight: 8 }} />
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+            <h3 style={{ width: '100%', fontSize: 14 }}>Content Library</h3>
+            {contentLib.slice(0, 20).map(c => (
+              <button key={c.id} onClick={() => addSection(c.id)} style={{ padding: '4px 8px', fontSize: 12 }}>
+                + {c.name}
+              </button>
+            ))}
+          </div>
+          <h3 style={{ fontSize: 14, marginBottom: 8 }}>Report Sections ({reportSections.length})</h3>
+          {reportSections.length === 0 && <p style={{ color: '#999' }}>Add sections from the content library above.</p>}
+          {reportSections.map((s, i) => (
+            <div key={i} style={{ display: 'flex', gap: 8, marginBottom: 4, alignItems: 'center', padding: 8, border: '1px solid #334', borderRadius: 4 }}>
+              <span style={{ flex: 1 }}>{s}</span>
+              <button onClick={() => moveUp(i)} style={{ padding: '2px 6px' }}>↑</button>
+              <button onClick={() => removeSection(i)} style={{ padding: '2px 6px' }}>✕</button>
+            </div>
+          ))}
         </>
       )}
 

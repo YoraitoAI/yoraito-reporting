@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   build: {
     outDir: '../src/yoraito_reporting/web/static',
-    emptyOutDir: true,
+    emptyOutDir: false,
   },
   server: { port: 5173 },
 });

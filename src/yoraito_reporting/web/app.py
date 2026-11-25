@@ -436,6 +436,20 @@ def lineage_sidecar(body: dict):
     return JSONResponse(content=sidecar)
 
 
+@app.post("/api/lineage/sidecar/export")
+def lineage_sidecar_export(body: dict):
+    from yoraito_reporting.sidecar import export_sidecar
+    from yoraito_core.storage import SnapshotStore
+    from yoraito_reporting.paths import snapshot_root
+    store = SnapshotStore(snapshot_root())
+    kpi_id = body.get("kpi_id", "")
+    period = body.get("period")
+    tenant_id = body.get("tenant_id", "default")
+    out_dir = body.get("output_dir", "/tmp")
+    path = export_sidecar(store, tenant_id, kpi_id, period, out_dir)
+    return JSONResponse(content={"path": str(path), "exported": True})
+
+
 @app.get("/api/dashboard")
 def dashboard(values: dict | None = None):
     from yoraito_reporting.dashboard import dashboard_data
