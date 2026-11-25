@@ -2,27 +2,9 @@ import React, { useEffect, useState, useRef } from 'react';
 import { AppShell, BarChart, LineChart, DataGrid } from '@yoraito/ui';
 import type { Column } from '@yoraito/ui';
 
-interface Kpi {
-  code: string;
-  name: string;
-  formula: string;
-  category: string;
-}
-
-interface LineageRow {
-  kpi_id: string;
-  period: string;
-  source_id: string;
-  source_type: string;
-  source_system?: string;
-}
-
-interface ContentItem {
-  id: string;
-  type: string;
-  name: string;
-  description?: string;
-}
+interface Kpi { code: string; name: string; formula: string; category: string; }
+interface LineageRow { kpi_id: string; period: string; source_id: string; source_type: string; source_system?: string; }
+interface ContentItem { id: string; type: string; name: string; description?: string; }
 
 export default function App() {
   const [kpis, setKpis] = useState<Kpi[]>([]);
@@ -38,12 +20,19 @@ export default function App() {
   const [contentLib, setContentLib] = useState<ContentItem[]>([]);
   const [reportSections, setReportSections] = useState<string[]>([]);
   const [reportTitle, setReportTitle] = useState('My Report');
+  const [orientation, setOrientation] = useState('portrait');
+  const [pageSize, setPageSize] = useState('A4');
+  const [brandName, setBrandName] = useState('');
+  const [savedReports, setSavedReports] = useState<string[]>([]);
+  const [contentFilter, setContentFilter] = useState('');
+  const [contentPage, setContentPage] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     fetch('/api/health').then(r => r.json()).then(d => setStatus(`ok v${d.version}`)).catch(() => setStatus('error'));
     fetch('/api/kpis').then(r => r.json()).then(setKpis).catch(() => {});
     fetch('/api/content_library').then(r => r.json()).then(setContentLib).catch(() => {});
+    fetch('/api/reports/list').then(r => r.json()).then(setSavedReports).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -83,6 +72,14 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a'); a.href = url; a.download = 'board_pack.pdf'; a.click();
     setMsg('Board pack PDF downloaded');
+  };
+
+  const genBranded = async () => {
+    const r = await fetch('/api/reports/branded', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Branded Report', lines: ['Revenue: 50000'], brand: { company_name: brandName || 'Yoraito', cover_title: reportTitle } }) });
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'branded.pdf'; a.click();
+    setMsg('Branded PDF downloaded');
   };
 
   const genCommentary = async () => {
@@ -129,6 +126,41 @@ export default function App() {
     });
   };
 
+  const moveDown = (idx: number) => {
+    setReportSections(prev => {
+      if (idx >= prev.length - 1) return prev;
+      const arr = [...prev];
+      [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
+      return arr;
+    });
+  };
+
+  const saveReport = async () => {
+    const r = await fetch('/api/reports/save', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'my_report', title: reportTitle, sections: reportSections, orientation, page_size: pageSize, brand: { company_name: brandName } }) });
+    const d = await r.json();
+    setMsg(`Report saved: ${d.saved}`);
+    fetch('/api/reports/list').then(r => r.json()).then(setSavedReports);
+  };
+
+  const loadSavedReport = async (rid: string) => {
+    const r = await fetch(`/api/reports/load/${rid}`);
+    const d = await r.json();
+    setReportTitle(d.title || 'My Report');
+    setReportSections(d.sections || []);
+    setOrientation(d.orientation || 'portrait');
+    setPageSize(d.page_size || 'A4');
+    setBrandName(d.brand?.company_name || '');
+    setMsg(`Loaded report: ${rid}`);
+  };
+
+  const renderReport = async () => {
+    const r = await fetch('/api/reports/render', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'my_report', title: reportTitle, sections: reportSections, orientation, page_size: pageSize, brand: { company_name: brandName } }) });
+    const d = await r.json();
+    setMsg(`Report rendered: ${d.pdf_bytes} bytes PDF`);
+  };
+
+  const filteredContent = contentLib.filter(c => !contentFilter || c.name.toLowerCase().includes(contentFilter.toLowerCase()) || c.type.includes(contentFilter.toLowerCase()));
+
   return (
     <AppShell title="yoraito-reporting" nav={[
       { label: 'Dashboard', href: '#', active: tab === 'dashboard' },
@@ -151,6 +183,7 @@ export default function App() {
             <button onClick={() => fileRef.current?.click()} style={{ padding: '6px 12px' }}>Upload JSON</button>
             <button onClick={genMis} style={{ padding: '6px 12px' }}>Generate MIS</button>
             <button onClick={genBoardPack} style={{ padding: '6px 12px' }}>Generate Board Pack</button>
+            <button onClick={genBranded} style={{ padding: '6px 12px' }}>Branded PDF</button>
           </div>
           {msg && <div style={{ marginBottom: 12, color: '#4ade80' }}>{msg}</div>}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 16 }}>
@@ -196,26 +229,56 @@ export default function App() {
       {tab === 'editor' && (
         <>
           <h1 style={{ fontSize: 20, marginBottom: 12 }}>Report Editor</h1>
-          <div style={{ marginBottom: 12 }}>
-            <input value={reportTitle} onChange={e => setReportTitle(e.target.value)} placeholder="Report title" style={{ padding: '6px 12px', marginRight: 8 }} />
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+            <input value={reportTitle} onChange={e => setReportTitle(e.target.value)} placeholder="Report title" style={{ padding: '6px 12px' }} />
+            <select value={orientation} onChange={e => setOrientation(e.target.value)} style={{ padding: '6px 12px' }}>
+              <option value="portrait">Portrait</option>
+              <option value="landscape">Landscape</option>
+            </select>
+            <select value={pageSize} onChange={e => setPageSize(e.target.value)} style={{ padding: '6px 12px' }}>
+              <option value="A4">A4</option>
+              <option value="Letter">Letter</option>
+            </select>
+            <input value={brandName} onChange={e => setBrandName(e.target.value)} placeholder="Brand name" style={{ padding: '6px 12px' }} />
           </div>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
-            <h3 style={{ width: '100%', fontSize: 14 }}>Content Library</h3>
-            {contentLib.slice(0, 20).map(c => (
-              <button key={c.id} onClick={() => addSection(c.id)} style={{ padding: '4px 8px', fontSize: 12 }}>
-                + {c.name}
-              </button>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+            <button onClick={saveReport} style={{ padding: '6px 12px' }}>Save Report</button>
+            <button onClick={renderReport} style={{ padding: '6px 12px' }}>Render Report</button>
+            {savedReports.map(r => (
+              <button key={r} onClick={() => loadSavedReport(r)} style={{ padding: '4px 8px', fontSize: 12 }}>Load: {r}</button>
             ))}
           </div>
-          <h3 style={{ fontSize: 14, marginBottom: 8 }}>Report Sections ({reportSections.length})</h3>
-          {reportSections.length === 0 && <p style={{ color: '#999' }}>Add sections from the content library above.</p>}
-          {reportSections.map((s, i) => (
-            <div key={i} style={{ display: 'flex', gap: 8, marginBottom: 4, alignItems: 'center', padding: 8, border: '1px solid #334', borderRadius: 4 }}>
-              <span style={{ flex: 1 }}>{s}</span>
-              <button onClick={() => moveUp(i)} style={{ padding: '2px 6px' }}>↑</button>
-              <button onClick={() => removeSection(i)} style={{ padding: '2px 6px' }}>✕</button>
+          {msg && <div style={{ marginBottom: 12, color: '#4ade80' }}>{msg}</div>}
+          <div style={{ display: 'flex', gap: 16 }}>
+            <div style={{ flex: 1 }}>
+              <h3 style={{ fontSize: 14, marginBottom: 8 }}>Content Library ({filteredContent.length})</h3>
+              <input value={contentFilter} onChange={e => setContentFilter(e.target.value)} placeholder="Filter content..." style={{ padding: '4px 8px', marginBottom: 8, width: '100%' }} />
+              <div style={{ maxHeight: 300, overflow: 'auto', border: '1px solid #334', borderRadius: 4, padding: 4 }}>
+                {filteredContent.slice(contentPage * 20, (contentPage + 1) * 20).map(c => (
+                  <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', padding: 4, borderBottom: '1px solid #222' }}>
+                    <span style={{ fontSize: 12 }}>{c.name} <span style={{ color: '#666' }}>({c.type})</span></span>
+                    <button onClick={() => addSection(c.id)} style={{ padding: '2px 6px', fontSize: 11 }}>+</button>
+                  </div>
+                ))}
+              </div>
+              <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
+                <button onClick={() => setContentPage(p => Math.max(0, p - 1))} style={{ padding: '2px 6px' }}>Prev</button>
+                <button onClick={() => setContentPage(p => p + 1)} style={{ padding: '2px 6px' }}>Next</button>
+              </div>
             </div>
-          ))}
+            <div style={{ flex: 1 }}>
+              <h3 style={{ fontSize: 14, marginBottom: 8 }}>Report Sections ({reportSections.length})</h3>
+              {reportSections.length === 0 && <p style={{ color: '#999' }}>Add sections from the content library.</p>}
+              {reportSections.map((s, i) => (
+                <div key={i} style={{ display: 'flex', gap: 8, marginBottom: 4, alignItems: 'center', padding: 8, border: '1px solid #334', borderRadius: 4 }}>
+                  <span style={{ flex: 1, fontSize: 12 }}>{s}</span>
+                  <button onClick={() => moveUp(i)} style={{ padding: '2px 6px' }}>↑</button>
+                  <button onClick={() => moveDown(i)} style={{ padding: '2px 6px' }}>↓</button>
+                  <button onClick={() => removeSection(i)} style={{ padding: '2px 6px' }}>✕</button>
+                </div>
+              ))}
+            </div>
+          </div>
         </>
       )}
 

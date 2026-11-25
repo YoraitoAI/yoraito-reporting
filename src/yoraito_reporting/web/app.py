@@ -450,6 +450,60 @@ def lineage_sidecar_export(body: dict):
     return JSONResponse(content={"path": str(path), "exported": True})
 
 
+@app.post("/api/reports/save")
+def report_save(body: dict):
+    from yoraito_reporting.report_store import save_report
+    rid = body.get("id", "report_1")
+    path = save_report(rid, body)
+    return JSONResponse(content={"saved": rid, "path": str(path)})
+
+
+@app.get("/api/reports/list")
+def report_list():
+    from yoraito_reporting.report_store import list_reports
+    return JSONResponse(content=list_reports())
+
+
+@app.get("/api/reports/load/{report_id}")
+def report_load(report_id: str):
+    from yoraito_reporting.report_store import load_report
+    data = load_report(report_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="report not found")
+    return JSONResponse(content=data)
+
+
+@app.delete("/api/reports/delete/{report_id}")
+def report_delete(report_id: str):
+    from yoraito_reporting.report_store import delete_report
+    ok = delete_report(report_id)
+    return JSONResponse(content={"deleted": ok})
+
+
+@app.post("/api/reports/render")
+def report_render(body: dict):
+    from yoraito_reporting.report_editor import create_report, add_section, render_report
+    from yoraito_reporting.board_pack import build_pdf
+    import json
+    rid = body.get("id", "report_1")
+    title = body.get("title", "Report")
+    orientation = body.get("orientation", "portrait")
+    page_size = body.get("page_size", "A4")
+    brand = body.get("brand", {})
+    sections = body.get("sections", [])
+    r = create_report(rid, title)
+    r.orientation = orientation
+    r.page_size = page_size
+    r.brand = brand
+    for sid in sections:
+        add_section(r, sid)
+    rendered = render_report(r, body.get("data", {}))
+    # Generate PDF
+    lines = [f"{s.get('content_id', '')}" for s in rendered["sections"]]
+    pdf = build_pdf(title, lines)
+    return JSONResponse(content={"rendered": rendered, "pdf_bytes": len(pdf)})
+
+
 @app.get("/api/dashboard")
 def dashboard(values: dict | None = None):
     from yoraito_reporting.dashboard import dashboard_data
