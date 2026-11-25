@@ -146,6 +146,92 @@ def forecast(body: dict):
     return JSONResponse(content=json.loads(json.dumps(res, default=str)))
 
 
+@app.post("/api/cash_flow")
+def cash_flow_analysis(body: dict):
+    from yoraito_reporting.cash_flow_analysis import cash_flow_summary, cash_waterfall, runway_months
+    from decimal import Decimal
+    data = body.get("values", {})
+    s = cash_flow_summary(data)
+    return JSONResponse(content={
+        "summary": {k: str(v) for k, v in s.items()},
+        "waterfall": [{"label": w["label"], "value": str(w["value"]), "type": w["type"]} for w in cash_waterfall(data)],
+    })
+
+
+@app.post("/api/profitability")
+def profitability_analysis(body: dict):
+    from yoraito_reporting.profitability import profitability_summary, breakeven
+    from decimal import Decimal
+    data = body.get("values", {})
+    s = profitability_summary(data)
+    return JSONResponse(content={k: (str(v) if v is not None else None) for k, v in s.items()})
+
+
+@app.post("/api/insights")
+def insights(body: dict):
+    from yoraito_reporting.insights import portfolio_summary, alerts_dashboard, kpi_tracking
+    entities = body.get("entities", {})
+    metrics = body.get("metrics", ["revenue"])
+    return JSONResponse(content={
+        "portfolio": portfolio_summary(entities, metrics),
+        "alerts": alerts_dashboard(entities),
+    })
+
+
+@app.post("/api/benchmark")
+def benchmark(body: dict):
+    import json
+    from yoraito_reporting.benchmarking import benchmark, segment, anonymize
+    entities = body.get("entities", {})
+    metric = body.get("metric", "revenue")
+    anon = body.get("anonymize", False)
+    if anon:
+        return JSONResponse(content=json.loads(json.dumps(anonymize(entities, metric), default=str)))
+    return JSONResponse(content=json.loads(json.dumps(benchmark(entities, metric), default=str)))
+
+
+@app.post("/api/templates")
+def templates(body: dict):
+    from yoraito_reporting.templates import list_templates, get_template, apply_template
+    tid = body.get("template_id")
+    if tid:
+        t = get_template(tid)
+        if t is None:
+            raise HTTPException(status_code=404, detail="template not found")
+        return JSONResponse(content=apply_template(tid, body.get("data", {})))
+    return JSONResponse(content=list_templates())
+
+
+@app.post("/api/auto_text")
+def auto_text(body: dict):
+    from yoraito_reporting.auto_text import resolve_placeholders
+    text = body.get("text", "")
+    values = body.get("values", {})
+    return JSONResponse(content={"resolved": resolve_placeholders(text, values)})
+
+
+@app.post("/api/forecast/three_way")
+def three_way_forecast(body: dict):
+    from yoraito_reporting.forecast_engine import three_way_forecast
+    import json
+    values = body.get("values", {})
+    periods = body.get("periods", 12)
+    res = three_way_forecast(values, periods)
+    return JSONResponse(content=json.loads(json.dumps(res, default=str)))
+
+
+@app.post("/api/lineage/chain")
+def lineage_chain(body: dict):
+    from yoraito_reporting.lineage import drill_down_chain
+    from yoraito_core.storage import SnapshotStore
+    from yoraito_reporting.paths import snapshot_root
+    store = SnapshotStore(snapshot_root())
+    kpi_id = body.get("kpi_id", "")
+    period = body.get("period")
+    tenant_id = body.get("tenant_id", "default")
+    return JSONResponse(content=drill_down_chain(store, tenant_id, kpi_id, period))
+
+
 @app.get("/api/dashboard")
 def dashboard(values: dict | None = None):
     from yoraito_reporting.dashboard import dashboard_data

@@ -92,6 +92,10 @@ export default function App() {
     else if (kind === 'comparison') { url = '/api/comparison'; body = { entities: { A: { revenue: 100 }, B: { revenue: 200 } }, metric: 'revenue' }; }
     else if (kind === 'forecast') { url = '/api/forecast'; body = { data: [{ period: '2026-01', value: 10 }, { period: '2026-02', value: 12 }], periods: 3 }; }
     else if (kind === 'statements') { url = '/api/statements/profit_and_loss'; body = null; }
+    else if (kind === 'cashflow') { url = '/api/cash_flow'; body = { values: { operating_cash_flow: 100, investing_cash_flow: -20, financing_cash_flow: -10, beginning_cash: 50 } }; }
+    else if (kind === 'profitability') { url = '/api/profitability'; body = { values: { revenue: 100, cogs: 40, operating_expenses: 20 } }; }
+    else if (kind === 'insights') { url = '/api/insights'; body = { entities: { A: { revenue: 100 }, B: { revenue: 200 } }, metrics: ['revenue'] }; }
+    else if (kind === 'templates') { url = '/api/templates'; body = {}; }
     const r = body ? await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) : await fetch(url);
     const d = await r.json();
     setReportData({ kind, data: d });
@@ -146,6 +150,10 @@ export default function App() {
             <button onClick={() => loadReport('comparison')} style={{ padding: '6px 12px' }}>Comparison</button>
             <button onClick={() => loadReport('forecast')} style={{ padding: '6px 12px' }}>Forecast</button>
             <button onClick={() => loadReport('statements')} style={{ padding: '6px 12px' }}>P&L Statement</button>
+            <button onClick={() => loadReport('cashflow')} style={{ padding: '6px 12px' }}>Cash Flow</button>
+            <button onClick={() => loadReport('profitability')} style={{ padding: '6px 12px' }}>Profitability</button>
+            <button onClick={() => loadReport('insights')} style={{ padding: '6px 12px' }}>Insights</button>
+            <button onClick={() => loadReport('templates')} style={{ padding: '6px 12px' }}>Templates</button>
           </div>
           {reportData && (
             <pre style={{ padding: 12, border: '1px solid #334', borderRadius: 8, fontSize: 12, overflow: 'auto', maxHeight: 400 }}>
