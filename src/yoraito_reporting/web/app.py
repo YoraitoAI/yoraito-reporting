@@ -22,6 +22,11 @@ static_dir = Path(__file__).parent / "static"
 if static_dir.exists():
     app.mount("/static", StaticFiles(directory=str(static_dir), html=True), name="static")
 
+# Budget analysis, reliability checks, MIS workbook export and review/sign-off (page at /insights).
+from yoraito_reporting.web.insights import router as insights_router  # noqa: E402
+
+app.include_router(insights_router)
+
 
 @app.get("/", response_class=HTMLResponse)
 def index():

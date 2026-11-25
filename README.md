@@ -26,6 +26,31 @@ uv run yoraito-reporting serve
 # open http://127.0.0.1:17922
 ```
 
+## Budget analysis, checks and sign-off
+
+Open **http://127.0.0.1:17922/insights** after `yoraito-reporting serve`. Added from a comparison with the reedai close platform
+(see [docs/REEDAI_GAP_ANALYSIS.md](docs/REEDAI_GAP_ANALYSIS.md)). All figures are computed by code (`Decimal`), never by an AI.
+
+- **Budget vs actual** with a meaning: favourable or adverse *for profit*, a tolerance (default 5%), lines with no budget flagged,
+  and the lines that drive the result ranked by their effect on profit. Pick a month, a quarter or year-to-date.
+- **Import a budget from Excel**: finds the month columns and line-name column in untidy workbooks and *proposes* which of your
+  lines each row belongs to; you confirm.
+- **Drivers**, **% of revenue**, **run-rate**, and **revenue variance split into volume and exchange rate**.
+- **Reliability checks**: trial balance balances, assets = liabilities + equity, income less expenses ties to reported profit,
+  mapping coverage, budget coverage, duplicate/negative lines and month-on-month spikes. A critical failure closes the sign-off gate.
+- **Commentary** written from the figures (repeatable, no AI) and a **management workbook** (`.xlsx`) whose variances and totals are live formulas.
+- **Review and sign-off**: submit, approve, reject or reopen with a name and comment, comments, and a tamper-evident audit trail.
+  Approval is blocked by a critical check, and is dropped automatically if the data changes afterwards.
+
+Try it: open `/insights`, click **Load demo data**, then **Demo with a data error** to watch the sign-off gate close.
+
+```
+POST /api/insights/analyze        report data -> budget vs actual, drivers, ratios, FX split, checks, narrative
+POST /api/insights/report/mis     report data -> .xlsx
+POST /api/insights/budget/upload  .xlsx budget -> rows + proposed matches      (POST .../budget/apply to apply)
+GET/POST /api/insights/review/{id}[/status|/comment|/submit|/approve|/reject|/reopen]
+```
+
 ## CLI
 
 ```bash
