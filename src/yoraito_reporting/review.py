@@ -10,8 +10,7 @@ Rules, enforced here and not in the UI:
 * **Critical gate**: a report cannot be approved while a critical reliability check fails (``checks.run_battery``).
 * **Acknowledged warnings**: approving with warnings or non-critical failures needs a comment saying why.
 * **Reasons for negative decisions**: rejecting or reopening needs a comment.
-* **Four eyes**: the record keeps who submitted and who approved. ``four_eyes`` is ``False`` when one person did both and
-  ``None`` when nobody submitted it. It is reported, not forbidden: there are no user accounts, so a name is what is typed.
+* **Four eyes**: a report is approved only after it was submitted, and never by the person who submitted it.
 * **Approval does not outlive the numbers**: a decision records a hash of the data it was about; if the data later
   differs, the report shows as ``pending`` again with the reason, so a stale approval can never be read as current.
 
@@ -105,14 +104,17 @@ class ReviewStore:
             raise ReviewError(f"Unknown action {action!r}. Use submit, approve, reject or reopen.")
         actor, comment = self._actor(actor), _clean(comment, MAX_TEXT)
         h = fingerprint
-        current = self.status(report_id, h)["status"]
+        st0 = self.status(report_id, h)
+        current = st0["status"]
         if action == "submit":
             if current not in ("pending", "rejected"):
                 raise ReviewError(f"Cannot submit: this report is already {current}.")
             self.log.append("review_submitted", report_id, actor, {"comment": comment, "data_hash": h})
         elif action == "approve":
-            if current not in ("pending", "submitted"):
-                raise ReviewError(f"Cannot approve: this report is already {current}.")
+            if current != "submitted":
+                raise ReviewError(f"Cannot approve: the report must be submitted for review first (it is {current}).")
+            if (st0.get("prepared_by") or "").strip().lower() == actor.strip().lower():
+                raise ReviewError("The person who prepared this report cannot also approve it: ask a second person to review it.")
             if checks is None or not checks.get("has_data"):
                 raise ReviewError("Cannot approve without checks: send the report data so the reliability checks can run.")
             if not checks.get("gate_open"):

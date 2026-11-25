@@ -29,6 +29,7 @@ from typing import Any
 from .budget import q2
 
 MAX_HEADER_SCAN = 30
+MAX_ROWS = 100_000                                                        # a trial balance has hundreds of rows; refuse a file that is clearly not one
 _CENT = Decimal("0.01")
 
 _NAME = {"account", "account name", "ledger", "ledger name", "particulars", "description", "name", "head", "gl account", "account title", "account description"}
@@ -46,24 +47,30 @@ class TrialBalanceError(ValueError):
 # -- periods --------------------------------------------------------------------------------------------------------
 
 _MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+_FULL = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+# a month WORD is a full name, a three-letter abbreviation or "sept": never just any word that starts like one ("Mayfair")
+_MONTH_WORD = {**{m: i for i, m in enumerate(_MONTHS)}, **{f: i for i, f in enumerate(_FULL)}, "sept": 8}
+
+
+def _label(month_index: int, year: str) -> str:
+    return f"{_MONTHS[month_index].capitalize()}-{year[-2:]}"
 
 
 def normalize_month(label: Any) -> str | None:
     """``Aug 2026`` / ``august-26`` / ``2026-08`` / ``08/2026`` -> ``Aug-26``; None when it is not a month."""
+    if hasattr(label, "strftime"):                                        # a real date cell in Excel
+        return _label(label.month - 1, str(label.year))
     s = str(label or "").strip().lower().replace("'", " ").replace("_", " ")
-    m = re.match(r"^([a-z]{3})[a-z]*[\s\-./,]*(\d{2}|\d{4})$", s)
-    if m and m.group(1) in _MONTHS:
-        mon, year = m.group(1), m.group(2)
-    else:
-        m = re.match(r"^(\d{4})[\s\-./](\d{1,2})$", s)
-        if m and 1 <= int(m.group(2)) <= 12:
-            year, mon = m.group(1), _MONTHS[int(m.group(2)) - 1]
-        else:
-            m = re.match(r"^(\d{1,2})[\s\-./](\d{4})$", s)
-            if not (m and 1 <= int(m.group(1)) <= 12):
-                return None
-            mon, year = _MONTHS[int(m.group(1)) - 1], m.group(2)
-    return f"{mon.capitalize()}-{year[-2:]}"
+    m = re.match(r"^([a-z]+)\.?[\s\-./,]*(\d{2}|\d{4})$", s)
+    if m and m.group(1) in _MONTH_WORD:
+        return _label(_MONTH_WORD[m.group(1)], m.group(2))
+    m = re.match(r"^(\d{4})[\s\-./](\d{1,2})$", s)
+    if m and 1 <= int(m.group(2)) <= 12:
+        return _label(int(m.group(2)) - 1, m.group(1))
+    m = re.match(r"^(\d{1,2})[\s\-./](\d{4})$", s)
+    if m and 1 <= int(m.group(1)) <= 12:
+        return _label(int(m.group(1)) - 1, m.group(2))
+    return None
 
 
 def month_key(label: str) -> tuple[int, int]:
@@ -72,14 +79,24 @@ def month_key(label: str) -> tuple[int, int]:
 
 
 def guess_period(filename: str, grid: list[list]) -> str | None:
-    """A month mentioned in the file name or the title rows above the table ("Trial balance for Aug-26"), normalised; else None."""
+    """A month mentioned in the file name or the title rows above the table, normalised; else None.
+
+    Handles "Aug-26", "August 2026", "as at August 31, 2026", "31-Aug-2026" and "2026-08". Prefers a four-digit year, and when a
+    range is given ("01-Apr-2025 to 31-Mar-2026") the **last** month, because a trial balance is as at the end of its period.
+    """
     text = " ".join([filename or ""] + [" ".join(str(c) for c in row if c not in (None, "")) for row in grid[:6]])
-    for m in re.finditer(r"(?<![A-Za-z])([A-Za-z]{3,9})[\s\-_.']*((?:20)?\d{2})(?!\d)", text):
-        n = normalize_month(m.group(1) + " " + (m.group(2) if len(m.group(2)) == 4 else "20" + m.group(2)))
-        if n:
-            return n
-    m = re.search(r"(20\d{2})[-_/.](0[1-9]|1[0-2])(?!\d)", text)
-    return normalize_month(f"{m.group(1)}-{m.group(2)}") if m else None
+    found: list[tuple[int, int, str]] = []                                  # (four-digit year?, position, label)
+    patterns = [(r"(?<![A-Za-z0-9])(\d{1,2})[\s\-/.]([A-Za-z]{3,9})\.?[\s\-/.,]*(\d{4}|\d{2})(?!\d)", (2, 3)),        # 31-Aug-2026
+                (r"(?<![A-Za-z])([A-Za-z]{3,9})\.?[\s\-/.]*\d{1,2}(?:st|nd|rd|th)?,?[\s\-/.]+(\d{4})(?!\d)", (1, 2)),      # August 31, 2026
+                (r"(?<![A-Za-z])([A-Za-z]{3,9})\.?[\s\-_.']*(\d{4}|\d{2})(?!\d)", (1, 2))]                                  # Aug-26, August 2026
+    for pat, (wi, yi) in patterns:
+        for m in re.finditer(pat, text):
+            word, year = m.group(wi).lower(), m.group(yi)
+            if word in _MONTH_WORD:
+                found.append((int(len(year) == 4), m.start(), _label(_MONTH_WORD[word], year)))
+    for m in re.finditer(r"(?<!\d)(20\d{2})[-_/.](0[1-9]|1[0-2])(?!\d)", text):
+        found.append((1, m.start(), _label(int(m.group(2)) - 1, m.group(1))))
+    return max(found)[2] if found else None
 
 
 # -- reading the file ------------------------------------------------------------------------------------------------
@@ -96,7 +113,14 @@ def read_grid(content: bytes, filename: str = "") -> list[list]:
         except Exception as exc:
             raise TrialBalanceError(f"Could not open that as an Excel workbook: {exc}") from None
         try:
-            sheets = [(n, [list(r) for r in wb[n].iter_rows(values_only=True)]) for n in wb.sheetnames]
+            sheets = []
+            for n in wb.sheetnames:
+                rows = []
+                for r in wb[n].iter_rows(values_only=True):
+                    rows.append(list(r))
+                    if len(rows) > MAX_ROWS:
+                        raise TrialBalanceError(f"Sheet '{n}' has more than {MAX_ROWS:,} rows: that is not a trial balance.")
+                sheets.append((n, rows))
         finally:
             wb.close()
         sheets = [(n, g) for n, g in sheets if any(any(c not in (None, "") for c in r) for r in g)]
@@ -114,7 +138,12 @@ def read_grid(content: bytes, filename: str = "") -> list[list]:
         dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
     except csv.Error:
         dialect = csv.excel
-    return [list(r) for r in csv.reader(io.StringIO(text), dialect)]
+    rows = []
+    for r in csv.reader(io.StringIO(text), dialect):
+        rows.append(list(r))
+        if len(rows) > MAX_ROWS:
+            raise TrialBalanceError(f"The file has more than {MAX_ROWS:,} rows: that is not a trial balance.")
+    return rows
 
 
 # -- amounts ---------------------------------------------------------------------------------------------------------
@@ -126,7 +155,10 @@ def parse_amount(cell: Any) -> tuple[Decimal, str | None]:
     if isinstance(cell, bool):
         raise ValueError(f"{cell!r} is not a number")
     if isinstance(cell, (int, float, Decimal)):
-        return Decimal(str(cell)), None
+        n = Decimal(str(cell))
+        if not n.is_finite():
+            raise ValueError(f"{cell!r} is not a number")
+        return n, None
     s = str(cell).strip().replace(" ", " ")
     if s in ("-", "--", "—", "nil", "Nil", "NIL"):
         return Decimal(0), None
@@ -142,6 +174,8 @@ def parse_amount(cell: Any) -> tuple[Decimal, str | None]:
         n = Decimal(s)
     except InvalidOperation:
         raise ValueError(f"{cell!r} is not a number") from None
+    if not n.is_finite():                                                  # "NaN" and "Infinity" parse as Decimals but are not amounts
+        raise ValueError(f"{cell!r} is not a number")
     return (-n if negative else n), side
 
 
@@ -202,7 +236,31 @@ def _cell(row: list, idx: int | None) -> Any:
     return row[idx] if idx is not None and idx < len(row) else None
 
 
-def parse_trial_balance(grid: list[list], layout: dict | None = None) -> dict:
+def find_rollups(accounts: list[dict]) -> list[int]:
+    """Indexes of rows that look like group subtotals: one whose debit and credit equal the sum of the 2-25 rows listed right after it.
+
+    Rows already identified are left out of later sums, so a subtotal of subtotals is found too. This only *finds candidates*;
+    ``parse_trial_balance`` strips them only when doing so is what makes the file balance.
+    """
+    gone: set[int] = set()
+    changed = True
+    while changed:
+        changed = False
+        live = [i for i in range(len(accounts)) if i not in gone]
+        for pos, i in enumerate(live):
+            a = accounts[i]
+            for k in range(2, min(25, len(live) - pos - 1) + 1):
+                kids = [accounts[j] for j in live[pos + 1:pos + 1 + k]]
+                if a["debit"] == sum((x["debit"] for x in kids), Decimal(0)) and a["credit"] == sum((x["credit"] for x in kids), Decimal(0)):
+                    gone.add(i)
+                    changed = True
+                    break
+            if changed:
+                break
+    return sorted(gone)
+
+
+def parse_trial_balance(grid: list[list], layout: dict | None = None, strip_rollups: bool = True) -> dict:
     """Accounts with debit and credit, the layout used, totals and any warnings."""
     layout = layout or detect_layout(grid)
     cols, mode = layout["columns"], layout["mode"]
@@ -239,6 +297,20 @@ def parse_trial_balance(grid: list[list], layout: dict | None = None) -> dict:
                          "name": name, "group": re.sub(r"\s+", " ", str(_cell(row, cols.get("group")) or "")).strip(), "debit": dr, "credit": cr})
     if not accounts:
         raise TrialBalanceError("The table was found but it has no accounts with a balance.")
+    removed: list[str] = []
+    tol = Decimal("0.5")
+    dr0, cr0 = sum((a["debit"] for a in accounts), Decimal(0)), sum((a["credit"] for a in accounts), Decimal(0))
+    if strip_rollups and abs(dr0 - cr0) > tol:                              # only when the file does not balance as it stands
+        idx = find_rollups(accounts)
+        if idx:
+            kept = [a for i, a in enumerate(accounts) if i not in set(idx)]
+            if abs(sum((a["debit"] for a in kept), Decimal(0)) - sum((a["credit"] for a in kept), Decimal(0))) <= tol:     # ...and removing them fixes it
+                removed = [accounts[i]["name"] for i in idx]
+                accounts = kept
+                warnings.append(f"{len(removed)} subtotal row(s) were removed because each equals the sum of the rows listed below it and the file only balances without them: "
+                                f"{', '.join(removed[:6])}{' ...' if len(removed) > 6 else ''}. If one of these is a real ledger, upload the file without the group rows.")
+            else:
+                warnings.append(f"{len(idx)} row(s) look like group subtotals ({', '.join(accounts[i]['name'] for i in idx[:4])}) but removing them does not make the file balance, so they were kept.")
     counts: dict[str, int] = {}
     for a in accounts:
         counts[a["name"].lower()] = counts.get(a["name"].lower(), 0) + 1
@@ -250,7 +322,7 @@ def parse_trial_balance(grid: list[list], layout: dict | None = None) -> dict:
     if abs(diff) > Decimal("0.5"):
         warnings.append(f"The trial balance does not balance: debit {debit:,.2f} against credit {credit:,.2f} (out by {abs(diff):,.2f}). "
                         "Check for a missing row or a group/rollup row.")
-    return {"accounts": accounts, "layout": layout, "skipped": skipped, "warnings": warnings,
+    return {"accounts": accounts, "layout": layout, "skipped": skipped + removed, "removed_rollups": removed, "warnings": warnings,
             "totals": {"debit": q2(debit), "credit": q2(credit), "difference": q2(diff), "accounts": len(accounts), "balanced": abs(diff) <= Decimal("0.5")}}
 
 

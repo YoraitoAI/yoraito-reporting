@@ -304,61 +304,99 @@ def test_budget_upload_rejects_bad_files_and_arguments(client):
 
 # -- review and sign-off -----------------------------------------------------------------------------------------
 
-def review(c, action, data, **body):
-    return c.post(f"/api/insights/review/Q3-report/{action}", json={"data": data, **body})
+RID = "sample:Aug-26"                                   # <dataset id>:<months>: the server loads that saved data itself
+
+
+def review(c, action, rid=RID, **body):
+    return c.post(f"/api/insights/review/{rid}/{action}", json=body)
+
+
+def open_workspace(team):
+    team["admin"].get("/api/insights/workspace")      # opens the app, which saves the sample dataset the reviews are about
 
 
 def test_review_flow_uses_the_signed_in_people_and_their_roles(team):
-    d = demo(team["admin"])
-    assert team["viewer"].get("/api/insights/review/Q3-report").json()["status"] == "pending"
-    assert review(team["preparer"], "approve", d, comment="trying").status_code == 403                  # a preparer cannot decide
-    assert review(team["approver"], "approve", d).status_code == 400 and "warning" in review(team["approver"], "approve", d).json()["detail"]
-    assert review(team["viewer"], "submit", d).status_code == 403
-    assert review(team["preparer"], "submit", d).json()["status"] == "submitted"
-    ok = review(team["approver"], "approve", d, comment="Travel spike is the annual conference")
+    open_workspace(team)
+    assert team["viewer"].get(f"/api/insights/review/{RID}").json()["status"] == "pending"
+    assert review(team["preparer"], "approve", comment="trying").status_code == 403                    # a preparer cannot decide
+    assert "must be submitted" in review(team["approver"], "approve", comment="too early").json()["detail"]
+    assert review(team["viewer"], "submit").status_code == 403
+    assert review(team["preparer"], "submit").json()["status"] == "submitted"
+    assert "warning" in review(team["approver"], "approve").json()["detail"]                           # the sample has warnings: a comment is required
+    ok = review(team["approver"], "approve", comment="Travel spike is the annual conference")
     s = ok.json()
     assert ok.status_code == 200 and s["status"] == "approved" and s["prepared_by"] == "asha" and s["approved_by"] == "ben" and s["four_eyes"] is True
-    assert [a["actor"] for a in s["audit"]][:2] == ["ben", "asha"]                                   # the accounts, never typed names
+    assert [a["actor"] for a in s["audit"]][:2] == ["ben", "asha"]                                      # the accounts, never typed names
+
+
+def test_nobody_approves_their_own_submission_not_even_an_admin(team):
+    open_workspace(team)
+    assert review(team["admin"], "submit").json()["prepared_by"] == "admin"
+    r = review(team["admin"], "approve", comment="looks fine to me")
+    assert r.status_code == 400 and "cannot also approve" in r.json()["detail"]
+    assert review(team["approver"], "approve", comment="reviewed").status_code == 200                  # a second person can
 
 
 def test_the_actor_cannot_be_forged_from_the_request(team):
-    d = demo(team["admin"])
-    r = team["preparer"].post("/api/insights/review/Q3-report/submit", json={"data": d, "actor": "ben", "reviewer": "ben"})
+    open_workspace(team)
+    r = team["preparer"].post(f"/api/insights/review/{RID}/submit", json={"actor": "ben", "reviewer": "ben"})
     assert r.json()["prepared_by"] == "asha"
 
 
-def test_stale_detection_after_the_numbers_move(team):
-    d = demo(team["admin"])
-    review(team["preparer"], "submit", d)
-    review(team["approver"], "approve", d, comment="ok")
-    changed = demo(team["admin"])
-    changed["lines"][0]["months"]["Aug-26"]["actual"] = 1
-    stale = team["viewer"].post("/api/insights/review/Q3-report/status", json={"data": changed}).json()
-    assert stale["status"] == "pending" and stale["stale"] is True
-    assert team["viewer"].post("/api/insights/review/Q3-report/status", json={"data": d}).json()["status"] == "approved"
+def test_the_request_cannot_supply_the_data_that_is_being_approved(team):
+    """The checks run on the SAVED dataset: posting a clean copy of the figures must not let a bad dataset through."""
+    admin = team["admin"]
+    assert admin.post("/api/insights/datasets", json={"title": "Bad books", "data": demo(admin, True)}).status_code == 201
+    rid = "bad-books:Aug-26"
+    assert review(team["preparer"], "submit", rid).status_code == 200
+    r = review(team["approver"], "approve", rid, comment="please", data=demo(admin), lines=demo(admin)["lines"])    # a clean copy sent along
+    assert r.status_code == 400 and "critical check fails" in r.json()["detail"] and "Trial balance" in r.json()["detail"]
+    assert team["admin"].get(f"/api/insights/review/{rid}").json()["status"] == "submitted"
+
+
+def test_stale_detection_when_the_saved_numbers_move_but_not_when_another_month_is_added(team):
+    open_workspace(team)
+    admin = team["admin"]
+    review(team["preparer"], "submit")
+    review(team["approver"], "approve", comment="ok")
+    status = lambda: team["viewer"].post(f"/api/insights/review/{RID}/status", json={}).json()          # noqa: E731
+    assert status()["status"] == "approved"
+    original = admin.get("/api/insights/workspace").json()
+    data = original["data"]
+    more = {**data, "months": [*data["months"], "Sep-26"], "lines": [{**l, "months": {**l["months"], "Sep-26": {"actual": 1, "budget": 1}}} for l in data["lines"]]}
+    assert admin.put("/api/insights/datasets/sample", json={"data": more}).status_code == 200
+    assert status()["status"] == "approved"                                                              # next month's figures do not undo this month's approval
+    changed = {**data, "lines": [{**data["lines"][0], "months": {**data["lines"][0]["months"], "Aug-26": {"actual": 1, "budget": 115000}}}, *data["lines"][1:]]}
+    assert admin.put("/api/insights/datasets/sample", json={"data": changed}).status_code == 200
+    s = status()
+    assert s["status"] == "pending" and s["stale"] is True and "changed after it was approved" in s["reset_reason"]
 
 
 def test_review_is_blocked_by_a_critical_check(team):
-    r = review(team["approver"], "approve", demo(team["admin"], True), comment="please")
+    admin = team["admin"]
+    admin.post("/api/insights/datasets", json={"title": "Bad books", "data": demo(admin, True)})
+    review(team["preparer"], "submit", "bad-books:Aug-26")
+    r = review(team["approver"], "approve", "bad-books:Aug-26", comment="please")
     assert r.status_code == 400 and "critical check fails" in r.json()["detail"] and "Trial balance" in r.json()["detail"]
-    assert team["admin"].get("/api/insights/review/Q3-report").json()["status"] == "pending"
+    assert admin.get("/api/insights/review/bad-books:Aug-26").json()["status"] == "submitted"
 
 
 def test_review_validation(team):
-    d = demo(team["admin"])
-    assert team["admin"].post("/api/insights/review/Q3-report/bless", json={"data": d}).status_code == 400
+    open_workspace(team)
+    assert review(team["admin"], "bless").status_code == 400
     assert team["admin"].get("/api/insights/review/bad id!").status_code == 422
-    assert team["admin"].post("/api/insights/review/Q3-report/approve", json={"comment": "x"}).status_code == 400          # no data, no checks
-    assert review(team["admin"], "reject", d, comment="no").status_code == 400                                               # nothing submitted yet
+    assert review(team["admin"], "reject", comment="no").status_code == 400                              # nothing submitted yet
+    assert review(team["admin"], "submit", "no-such-dataset:Aug-26").status_code == 404
+    assert review(team["admin"], "submit", "sample:Nov-26").status_code == 422                           # a month the dataset does not have
 
 
 def test_comments_are_attributed_to_the_commenter_and_viewers_cannot_comment(team):
-    d = demo(team["admin"])
-    r = team["preparer"].post("/api/insights/review/Q3-report/comment", json={"text": "Chased the invoice", "line": "Travel", "data": d})
+    open_workspace(team)
+    r = team["preparer"].post(f"/api/insights/review/{RID}/comment", json={"text": "Chased the invoice", "line": "Travel"})
     c = r.json()["comments"][0]
     assert r.status_code == 200 and c["author"] == "asha" and c["line"] == "Travel" and r.json()["audit"][0]["action"] == "comment"
-    assert team["viewer"].post("/api/insights/review/Q3-report/comment", json={"text": "hi", "data": d}).status_code == 403
-    assert team["preparer"].post("/api/insights/review/Q3-report/comment", json={"text": "  "}).status_code == 400
+    assert team["viewer"].post(f"/api/insights/review/{RID}/comment", json={"text": "hi"}).status_code == 403
+    assert team["preparer"].post(f"/api/insights/review/{RID}/comment", json={"text": "  "}).status_code == 400
 
 
 def test_the_app_files_are_wired_to_the_api():

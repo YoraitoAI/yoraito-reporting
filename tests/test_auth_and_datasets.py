@@ -100,9 +100,18 @@ def test_ensure_admin_creates_then_resyncs_the_password(users):
     assert users.authenticate("admin", "second-password") and users.authenticate("admin", "first-password") is None
 
 
-def test_a_corrupt_users_file_is_treated_as_empty(users, tmp_path):
-    (tmp_path / "users.json").write_text("{not json")
-    assert users.list() == [] and not users.configured()
+def test_a_damaged_accounts_file_is_an_error_and_is_never_overwritten(users, tmp_path):
+    users.create("root", "long-enough-pw", "admin")
+    path = tmp_path / "users.json"
+    path.write_text("{not json")
+    for call in (users.list, users.configured, lambda: users.create("new", "long-enough-pw", "viewer"), lambda: users.ensure_admin("root", "another-long-pw")):
+        with pytest.raises(AuthError, match="damaged"):
+            call()
+    assert path.read_text() == "{not json"                                   # nothing wrote over it: the other accounts can be restored
+    path.write_text("[1, 2]")
+    with pytest.raises(AuthError, match="damaged"):
+        users.list()
+    assert UserStore(tmp_path / "missing.json").list() == []                 # a file that does not exist yet simply means no accounts
 
 
 def test_roles_and_permissions():

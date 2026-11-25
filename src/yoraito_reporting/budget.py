@@ -34,14 +34,18 @@ _CENT = Decimal("0.01")
 def to_decimal(value: Any, what: str = "amount") -> Decimal:
     if value is None or value == "":
         return Decimal(0)
-    if isinstance(value, Decimal):
-        return value
     if isinstance(value, bool):
         raise ValueError(f"{what} must be a number, not {value!r}")
-    try:
-        return Decimal(str(value).replace(",", "").strip())
-    except (InvalidOperation, ValueError):
-        raise ValueError(f"{what} must be a number, got {value!r}") from None
+    if isinstance(value, Decimal):
+        n = value
+    else:
+        try:
+            n = Decimal(str(value).replace(",", "").strip())
+        except (InvalidOperation, ValueError):
+            raise ValueError(f"{what} must be a number, got {value!r}") from None
+    if not n.is_finite():                                                  # "NaN" and "Infinity" are Decimals but not amounts
+        raise ValueError(f"{what} must be a finite number, got {value!r}")
+    return n
 
 
 def q2(value: Decimal | None) -> Decimal | None:
@@ -141,10 +145,16 @@ _SECTION_MARKER = re.compile(r"[▶►]")
 _SECTION_BOUNDARY = ("summary", "capital expenditure", "capex", "cash flow", "balance sheet")
 
 
+def _month_label(cell) -> str | None:
+    """The canonical month ("Apr-26") a header cell names, or None. A "Total 2026-27" or "Annual Budget 2026" heading is not a month."""
+    from .trial_balance import normalize_month
+    return None if cell is None else normalize_month(cell)
+
+
 def _find_header_row(rows: list[tuple]) -> int:
-    """Real budget files carry a title block above the table; the header is the first row with a month-like cell."""
+    """Real budget files carry a title block above the table; the header is the first row with a month heading."""
     for i, row in enumerate(rows[:20]):
-        if row and any(c is not None and _MONTH_TOKEN.search(str(c)) for c in row[1:]):
+        if row and any(_month_label(c) for c in row[1:]):
             return i
     return 0
 
@@ -180,11 +190,11 @@ def _parse_sheet(rows: list[tuple]) -> list[dict]:
         return []
     header_idx = _find_header_row(rows)
     header = rows[header_idx]
-    month_cols = [i for i, c in enumerate(header) if c is not None and _MONTH_TOKEN.search(str(c))]
+    month_cols = [i for i, c in enumerate(header) if _month_label(c)]
     if not month_cols:
         return []
     name_col = _name_column(rows, header_idx, month_cols[0])
-    labels = {i: str(header[i]).strip() for i in month_cols}
+    labels = {i: _month_label(header[i]) for i in month_cols}
     merged: dict[str, dict[str, Decimal]] = {}
     for row in rows[header_idx + 1:]:
         if not row:
@@ -287,12 +297,14 @@ def apply_budget(lines: Iterable[dict], budget_rows: Iterable[dict], confirmed: 
     return [dict(ln, budget=totals[ln["line"]]) if ln.get("line") in totals else dict(ln) for ln in lines]
 
 
-def apply_budget_monthly(lines: Iterable[dict], budget_rows: Iterable[dict], confirmed: dict[str, str]) -> tuple[list[dict], list[str], list[str]]:
+def apply_budget_monthly(lines: Iterable[dict], budget_rows: Iterable[dict], confirmed: dict[str, str],
+                         allowed_months: Iterable[str] | None = None) -> tuple[list[dict], list[str], list[str], list[str]]:
     """Fill the **per-month** budget of lines that carry monthly figures, from the budget rows a person confirmed.
 
-    Month headings in the file ("Apr-26", "April 2026", "2026-04") are matched to the lines' months after normalising both. Budgets are
-    *replaced* for the months the file covers (so loading the same file twice does not double them); rows aimed at one line add together.
-    Returns ``(lines, months_filled, headings_that_were_not_months)``.
+    Month headings are matched to the lines' months after normalising both. Only months the report already has are filled
+    (``allowed_months``): a 12-month budget loaded onto a 3-month report must not invent nine empty months. Budgets are *replaced*
+    for the months the file covers (loading the same file twice does not double them); rows aimed at one line add together.
+    Returns ``(lines, months_filled, headings_that_were_not_months, months_in_the_file_but_not_in_the_report)``.
     """
     import copy
 
@@ -300,23 +312,33 @@ def apply_budget_monthly(lines: Iterable[dict], budget_rows: Iterable[dict], con
 
     out = copy.deepcopy(list(lines))
     index = {ln["line"]: ln for ln in out}
+    allowed = {normalize_month(m) for m in allowed_months} if allowed_months is not None else None
     rows = [r for r in budget_rows if index.get(confirmed.get(r["line"], ""))]
     filled: set[str] = set()
     skipped: set[str] = set()
+    ignored: set[str] = set()
+
+    def usable(label):
+        m = normalize_month(label)
+        if not m:
+            skipped.add(str(label))
+            return None
+        if allowed is not None and m not in allowed:
+            ignored.add(m)
+            return None
+        return m
+
     for r in rows:                                                   # first clear what this file is about to set
         for label in r["amounts"]:
-            m = normalize_month(label)
+            m = usable(label)
             if m:
-                cell = index[confirmed[r["line"]]].setdefault("months", {}).setdefault(m, {"actual": 0, "budget": 0})
-                cell["budget"] = 0
+                index[confirmed[r["line"]]].setdefault("months", {}).setdefault(m, {"actual": 0, "budget": 0})["budget"] = 0
     for r in rows:
         ln = index[confirmed[r["line"]]]
         for label, v in r["amounts"].items():
-            m = normalize_month(label)
-            if not m:
-                skipped.add(str(label))
-                continue
-            cell = ln["months"][m]
-            cell["budget"] = to_decimal(cell.get("budget")) + to_decimal(v)
-            filled.add(m)
-    return out, sorted(filled, key=month_key), sorted(skipped)
+            m = usable(label)
+            if m:
+                cell = ln["months"][m]
+                cell["budget"] = to_decimal(cell.get("budget")) + to_decimal(v)
+                filled.add(m)
+    return out, sorted(filled, key=month_key), sorted(skipped), sorted(ignored, key=month_key)

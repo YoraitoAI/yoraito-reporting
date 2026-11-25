@@ -22,12 +22,15 @@ import json
 import os
 import re
 import threading
+import uuid
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from .atomic import replace
 from .budget import q2
-from .trial_balance import month_key, normalize_month
+from .cashflow import is_cash
+from .trial_balance import _MONTHS, month_key, normalize_month
 
 SECTIONS = ("income", "expense", "asset", "liability", "equity", "ignore")
 _FLAG = re.IGNORECASE
@@ -39,14 +42,15 @@ def _norm(text: str) -> str:
 
 # (pattern, section, group): evaluated in order on the ledger name; first match wins.
 NAME_RULES: list[tuple[re.Pattern, str, str]] = [(re.compile(p, _FLAG), s, g) for p, s, g in [
-    (r"accumulated|provision for (depreciation|doubtful)|allowance for", "asset", "Fixed assets"),
+    (r"accumulated|provision for (depreciation|doubtful|bad)|allowance for", "asset", "Fixed assets"),
+    (r"payable|payables|accrued|accruals?|deferred (revenue|income)|unearned|advances? (from|received)|customer deposits?|provision for|output (gst|vat|tax)|sales tax|tax payable|\bwithholding\b", "liability", "Current liabilities"),
     (r"prepaid|advance (to|paid)|deposit(s)? (paid|with)|security deposit|input (gst|vat|tax)|tds receivable|receivable|debtors?", "asset", "Current assets"),
     (r"\b(interest|dividend|commission|discount|rent|other|misc\w*) (received|income|earned)\b|^(other|miscellaneous) income|\bgain (on|from)\b|interest received", "income", "Other income"),
     (r"\b(sales?|revenue|turnover|fees? (income|earned)|service (income|revenue)|subscription revenue|income from)\b", "income", "Revenue"),
     (r"cost of (goods|sales|revenue)|\bcogs\b|\bpurchases?\b|\bdirect (cost|expense)|freight (in|inward)|raw materials?|materials? (used|consumed)", "expense", "Cost of sales"),
     (r"interest (paid|expense|on loan)|finance (cost|charge)|loan interest|bank interest", "expense", "Finance cost"),
     (r"deprecia|amorti[sz]", "expense", "Depreciation"),
-    (r"income tax|corporate tax|tax expense|provision for (income )?tax|current tax", "expense", "Tax"),
+    (r"income tax|corporate tax|tax expense|current tax", "expense", "Tax"),
     (r"salar|wage|payroll|bonus|staff|employee|provident|\bpf\b|\besi\b|gratuity|contractor|freelanc|consultant fee", "expense", "Employee cost"),
     (r"market|advertis|promotion|\bads?\b|\bevents?\b|trade show|sponsor|\bseo\b|social media|brand", "expense", "Marketing"),
     (r"\brent\b|lease|electric|\bwater\b|power|utilit|maintenance|repairs?|cleaning|security (charge|service)", "expense", "Premises"),
@@ -79,7 +83,7 @@ def _by_code(code: str) -> tuple[str, str] | None:
         code[0], ("expense", "Other expenses") if code[0] in "6789" else None)
 
 
-def propose_one(account: dict, saved: dict[str, dict] | None = None) -> dict:
+def _propose_core(account: dict, saved: dict[str, dict] | None = None) -> dict:
     """The proposed placement of one ledger: section, group, line, how it was decided and how sure we are."""
     name, group, code = account["name"], account.get("group", ""), account.get("code", "")
     key = _norm(name)
@@ -107,59 +111,143 @@ def propose_one(account: dict, saved: dict[str, dict] | None = None) -> dict:
     return {**base, "section": None, "group": "", "line": name, "method": "none", "confidence": 0.0}
 
 
+def propose_one(account: dict, saved: dict[str, dict] | None = None) -> dict:
+    """``_propose_core`` plus a **sign guard**: a keyword match whose balance is on the unusual side (a "sales" ledger with a debit
+    balance, an expense with a credit balance, an overdrawn bank) is not trusted. It keeps its proposal but drops below the
+    confidence bar and is marked ``flag: "sign"``, so it is listed for a person to check. Reedai learned this the hard way
+    ("Professional fees" landed in revenue and corrupted profit). A choice a person already made is never second-guessed."""
+    r = _propose_core(account, saved)
+    d, c = account.get("debit"), account.get("credit")
+    if r["method"] == "saved" or d is None or c is None or not r["section"] or r["section"] == "ignore":
+        return r
+    net = Decimal(str(d)) - Decimal(str(c))
+    unusual = (r["section"] in ("income", "liability", "equity") and net > 0) or (r["section"] in ("expense", "asset") and net < 0)
+    return {**r, "confidence": min(r["confidence"], 0.5), "flag": "sign"} if unusual else r
+
+
 def propose(accounts: list[dict], saved: dict[str, dict] | None = None) -> list[dict]:
     return [propose_one(a, saved) for a in accounts]
 
 
 def build_statements(accounts: list[dict], mapping: dict[str, dict]) -> dict:
-    """P&L lines, balance-sheet totals and mapping coverage from accounts and a confirmed mapping.
+    """P&L lines, balance-sheet lines and totals, and mapping coverage from accounts and a confirmed mapping.
 
     ``mapping`` is ``{ledger name: {"section", "group", "line"?}}``. A ledger with no (or an unknown) section is *unmapped*:
-    it is left out and reported, because including a guess would put a wrong number in the report.
+    it is left out and reported, because including a guess would put a wrong number in the report. Ledgers that share a
+    line name are added together (the first group wins).
     """
-    pl: dict[tuple[str, str, str], Decimal] = {}
+    pl: dict[tuple[str, str], list] = {}
+    bs: dict[tuple[str, str], list] = {}
     totals = {"asset": Decimal(0), "liability": Decimal(0), "equity": Decimal(0)}
     mapped = unmapped = ignored = 0
     unmapped_value = Decimal(0)
     unmapped_accounts = []
+    defaults = {"income": "Revenue", "expense": "Other expenses", "asset": "Current assets", "liability": "Current liabilities", "equity": "Equity"}
     for a in accounts:
         m = mapping.get(a["name"]) or mapping.get(_norm(a["name"])) or {}
         section = m.get("section")
         net = a["debit"] - a["credit"]
+        line = (m.get("line") or a["name"]).strip()
+        group = (m.get("group") or "").strip() or defaults.get(section, "")
         if section == "ignore":
             ignored += 1
         elif section in ("income", "expense"):
-            line = (m.get("line") or a["name"]).strip()
-            key = (section, line, (m.get("group") or "").strip() or ("Revenue" if section == "income" else "Other expenses"))
-            pl[key] = pl.get(key, Decimal(0)) + (-net if section == "income" else net)
+            entry = pl.setdefault((section, line), [Decimal(0), group])
+            entry[0] += -net if section == "income" else net
             mapped += 1
         elif section in totals:
-            totals[section] += net if section == "asset" else -net
+            amount = net if section == "asset" else -net
+            totals[section] += amount
+            entry = bs.setdefault((section, line), [Decimal(0), group])
+            entry[0] += amount
             mapped += 1
         else:
             unmapped += 1
             unmapped_value += abs(net)
             unmapped_accounts.append(a["name"])
-    income = sum((v for (s, _, _), v in pl.items() if s == "income"), Decimal(0))
-    expense = sum((v for (s, _, _), v in pl.items() if s == "expense"), Decimal(0))
+    income = sum((v[0] for (sec, _), v in pl.items() if sec == "income"), Decimal(0))
+    expense = sum((v[0] for (sec, _), v in pl.items() if sec == "expense"), Decimal(0))
     profit = income - expense
     return {
-        "pl": [{"line": line, "section": sec, "group": grp, "actual": q2(v)} for (sec, line, grp), v in sorted(pl.items(), key=lambda kv: (kv[0][0] != "income", kv[0][2], kv[0][1]))],
+        "pl": [{"line": ln, "section": sec, "group": v[1], "actual": q2(v[0])} for (sec, ln), v in sorted(pl.items(), key=lambda kv: (kv[0][0] != "income", kv[1][1], kv[0][1]))],
+        "bs_lines": [{"line": ln, "section": sec, "group": v[1], "amount": q2(v[0]), "cash": sec == "asset" and is_cash({"line": ln, "section": sec})}
+                     for (sec, ln), v in sorted(bs.items(), key=lambda kv: (["asset", "liability", "equity"].index(kv[0][0]), kv[1][1], kv[0][1]))],
         "income": q2(income), "expenses": q2(expense), "profit": q2(profit),
         "balance_sheet": {"assets": q2(totals["asset"]), "liabilities": q2(totals["liability"]), "equity": q2(totals["equity"] + profit), "profit_included": q2(profit)},
         "mapped": mapped, "unmapped": unmapped, "ignored": ignored, "unmapped_value": q2(unmapped_value), "unmapped_accounts": unmapped_accounts,
     }
 
 
-def merge_period(data: dict | None, period: str, statements: dict, tb_totals: dict, title: str = "Trial balance report") -> dict:
-    """Add one period's P&L (and its trial-balance facts for the checks) to a dataset, creating the dataset when there is none."""
+def _fy_year(label: str, fy_start: int) -> int:
+    n = normalize_month(label)
+    month = _MONTHS.index(n[:3].lower()) + 1
+    return 2000 + int(n[-2:]) - (0 if month >= fy_start else 1)
+
+
+def to_monthly(pl_rows: list[dict], data: dict | None, period: str, fy_start: int = 1) -> list[dict]:
+    """Turn **year-to-date** income and expense figures into this month's movement: this file's figure less what the report already
+    holds for the earlier months of the same financial year. The first month of a year needs no change."""
+    p = normalize_month(period)
+    prior: dict[tuple[str, str], Decimal] = {}
+    for ln in (data or {}).get("lines", []):
+        total = Decimal(0)
+        for m, cell in (ln.get("months") or {}).items():
+            if m != p and normalize_month(m) and _fy_year(m, fy_start) == _fy_year(p, fy_start) and month_key(m) < month_key(p):
+                total += Decimal(str(cell.get("actual") or 0))
+        prior[(ln["section"], ln["line"])] = total
+    return [{**r, "actual": q2(r["actual"] - prior.get((r["section"], r["line"]), Decimal(0)))} for r in pl_rows]
+
+
+def looks_cumulative(pl_rows: list[dict], data: dict | None, period: str) -> dict:
+    """A hint, never a decision: do these income and expense figures look like year-to-date rather than one month?
+
+    Compared with the latest earlier month already in the report: year-to-date figures are almost all at least the previous
+    month's and, early in the year, well above it (median ratio 1.1 or more), whereas monthly figures wander around 1.0.
+    Needs at least four comparable lines. (Reedai also refuses to trust a "Closing Balance" label on its own.)
+    """
+    p = normalize_month(period)
+    earlier = [m for m in (data or {}).get("months", []) if normalize_month(m) and month_key(m) < month_key(p or "")]
+    if not p or not earlier:
+        return {"likely": False, "share": None, "compared": 0, "against": None}
+    prev = max(earlier, key=month_key)
+    index = {(ln["section"], ln["line"]): ln for ln in (data or {}).get("lines", [])}
+    ratios = []
+    for r in pl_rows:
+        before = Decimal(str(((index.get((r["section"], r["line"])) or {}).get("months", {}).get(prev) or {}).get("actual") or 0))
+        if before > 0 and r["actual"] >= 0:
+            ratios.append(r["actual"] / before)
+    if len(ratios) < 4:
+        return {"likely": False, "share": None, "compared": len(ratios), "against": prev}
+    share = sum(1 for x in ratios if x >= Decimal("0.999")) / len(ratios)
+    median = sorted(ratios)[len(ratios) // 2]
+    return {"likely": share >= 0.65 and median >= Decimal("1.1"), "share": round(share, 2), "compared": len(ratios), "against": prev}
+
+
+def merge_period(data: dict | None, period: str, statements: dict, tb_totals: dict, title: str = "Trial balance report",
+                 basis: str = "month", fy_start: int = 1) -> dict:
+    """Add one period's P&L (and its trial-balance facts for the checks) to a dataset, creating the dataset when there is none.
+
+    ``basis="ytd"`` means the file's income and expense figures are year to date: they are converted to this month's movement.
+    Loading a period again **replaces** it: figures from the earlier load on lines that are no longer in the file are cleared.
+    """
     p = normalize_month(period)
     if not p:
         raise ValueError(f"{period!r} is not a month: use something like Aug-26 or 2026-08.")
+    if basis not in ("month", "ytd"):
+        raise ValueError("basis must be 'month' or 'ytd'")
+    if not 1 <= int(fy_start) <= 12:
+        raise ValueError("fy_start must be a month number from 1 to 12")
     d = copy.deepcopy(data) if data else {"title": title, "client_name": title, "currency": "", "symbol": "", "tolerance_pct": 5, "lines": []}
+    rows = to_monthly(statements["pl"], d, p, int(fy_start)) if basis == "ytd" else statements["pl"]
     lines = d.setdefault("lines", [])
+    for ln in lines:                                                      # clear this period first: a re-load must not leave old figures behind
+        cell = (ln.get("months") or {}).get(p)
+        if cell:
+            cell["actual"] = 0
+            if not Decimal(str(cell.get("budget") or 0)):
+                del ln["months"][p]
     index = {(ln["section"], ln["line"]): ln for ln in lines}
-    for row in statements["pl"]:
+    for row in rows:
         ln = index.get((row["section"], row["line"]))
         if ln is None:
             ln = {"line": row["line"], "section": row["section"], "group": row["group"], "months": {}}
@@ -169,11 +257,14 @@ def merge_period(data: dict | None, period: str, statements: dict, tb_totals: di
         ln.pop("budget", None)
         ln.setdefault("months", {})
         ln["months"][p] = {"actual": row["actual"], "budget": (ln["months"].get(p) or {}).get("budget", 0)}
-    months = sorted({*(d.get("months") or []), p}, key=month_key)
-    d["months"] = months
+    d["months"] = sorted({*(d.get("months") or []), p}, key=month_key)
+    income = sum((r["actual"] for r in rows if r["section"] == "income"), Decimal(0))
+    expense = sum((r["actual"] for r in rows if r["section"] == "expense"), Decimal(0))
     d.setdefault("tb_periods", {})[p] = {
         "tb": {"debit": tb_totals["debit"], "credit": tb_totals["credit"]}, "balance_sheet": {k: statements["balance_sheet"][k] for k in ("assets", "liabilities", "equity")},
-        "mapped": statements["mapped"], "unmapped": statements["unmapped"], "unmapped_value": statements["unmapped_value"]}
+        "bs_lines": statements.get("bs_lines", []), "mapped": statements["mapped"], "unmapped": statements["unmapped"], "unmapped_value": statements["unmapped_value"],
+        "unmapped_accounts": statements.get("unmapped_accounts", []), "basis": basis, "period_profit": q2(income - expense),
+        "depreciation": q2(sum((r["actual"] for r in rows if r["section"] == "expense" and (r.get("group") or "").lower() == "depreciation"), Decimal(0)))}
     for key in ("tb", "balance_sheet", "mapped", "unmapped", "unmapped_value"):       # per-period facts replace any flat ones
         d.pop(key, None)
     d["period_months"] = [max(d["tb_periods"], key=month_key)]                       # open on the latest month that has trial balance data
@@ -202,7 +293,7 @@ class MappingStore:
             cur = self.get()
             cur.update(clean)
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
+            tmp = self.path.with_name(f"{self.path.name}.{uuid.uuid4().hex}.tmp")
             tmp.write_text(json.dumps(cur, indent=1, sort_keys=True), encoding="utf-8")
-            os.replace(tmp, self.path)
+            replace(tmp, self.path)
         return len(clean)

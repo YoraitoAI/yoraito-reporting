@@ -13,9 +13,12 @@ import json
 import os
 import re
 import threading
-import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+
+from .atomic import replace
 
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,59}$")
 
@@ -42,9 +45,9 @@ class DatasetStore:
 
     def _write(self, path: Path, payload: Any) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
+        tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")          # unique, so two writers never share a temp file
         tmp.write_text(json.dumps(payload, indent=1, default=str), encoding="utf-8")
-        os.replace(tmp, path)
+        replace(tmp, path)
 
     def _active_file(self) -> Path:
         return self.dir / "_active.json"
@@ -86,7 +89,7 @@ class DatasetStore:
             previous = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
             record = {"id": dataset_id, "title": (title or data.get("title") or previous.get("title") or dataset_id)[:120],
                       "demo": bool(demo),          # only the seeded sample is "demo"; saving over it makes it the user's own
-                      "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "data": data}
+                      "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "data": data}
             self._write(path, record)
             return record
 

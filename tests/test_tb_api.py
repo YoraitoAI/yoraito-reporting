@@ -60,7 +60,7 @@ def test_building_the_mis_creates_an_active_dataset_that_passes_the_checks(team)
     assert r.status_code == 201
     out = r.json()
     assert out["id"] == "acme-ltd" and out["period"] == "Aug-26" and out["remembered"] == 23
-    assert out["summary"] == {"income": "171800.00", "expenses": "169900.00", "profit": "1900.00", "mapped": 23, "unmapped": 0, "unmapped_accounts": [],
+    assert out["summary"] == {"income": "171800.00", "expenses": "169900.00", "profit": "1900.00", "period_profit": "1900.00", "basis": "month", "mapped": 23, "unmapped": 0, "unmapped_accounts": [],
                               "balance_sheet": {"assets": "224300.00", "liabilities": "80400.00", "equity": "143900.00", "profit_included": "1900.00"}, "balanced": True}
     ws = team["viewer"].get("/api/insights/workspace").json()
     assert ws["active_id"] == "acme-ltd" and ws["demo"] is False and ws["data"]["months"] == ["Aug-26"] and ws["data"]["period_months"] == ["Aug-26"]
@@ -127,9 +127,9 @@ def test_monthly_budget_fills_a_trial_balance_dataset(client):
     r = client.post("/api/insights/budget/apply-monthly", json={"data": data, "rows": rows, "confirmed": {"Product sales": "Product sales"}})
     assert r.status_code == 200
     out = r.json()
-    assert out["months_filled"] == ["Aug-26", "Sep-26"] and out["data"]["months"] == ["Aug-26", "Sep-26"] and out["not_months"] == []
+    assert out["months_filled"] == ["Aug-26"] and out["ignored_months"] == ["Sep-26"] and out["data"]["months"] == ["Aug-26"] and out["not_months"] == []
     sales = next(l for l in out["data"]["lines"] if l["line"] == "Product sales")
-    assert sales["months"]["Aug-26"]["budget"] == "115000" and sales["months"]["Aug-26"]["actual"] == "131000.00" and sales["months"]["Sep-26"]["actual"] == 0
+    assert sales["months"]["Aug-26"]["budget"] == "115000" and sales["months"]["Aug-26"]["actual"] == "131000.00" and "Sep-26" not in sales["months"]                  # a future month in the file does not invent an empty month
     assert client.put("/api/insights/datasets/acme-ltd", json={"data": out["data"]}).status_code == 200
     res = client.post("/api/insights/analyze", json={**out["data"], "period_months": ["Aug-26"]}).json()
     assert next(r for r in res["bva"]["rows"] if r["line"] == "Product sales")["budget"] == "115000.00"

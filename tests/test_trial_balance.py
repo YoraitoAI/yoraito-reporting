@@ -140,7 +140,7 @@ def one(name, group="", code="", saved=None):
     ("Product sales", "income", "Revenue"), ("Interest received", "income", "Other income"), ("Purchases - goods", "expense", "Cost of sales"),
     ("Salaries and wages", "expense", "Employee cost"), ("Advertising", "expense", "Marketing"), ("Office rent", "expense", "Premises"),
     ("Software subscriptions", "expense", "Technology"), ("Travel and conveyance", "expense", "Admin"), ("Interest paid on loan", "expense", "Finance cost"),
-    ("Depreciation", "expense", "Depreciation"), ("Provision for income tax", "expense", "Tax"), ("Cash at bank", "asset", "Current assets"),
+    ("Depreciation", "expense", "Depreciation"), ("Income tax expense", "expense", "Tax"), ("Salaries payable", "liability", "Current liabilities"), ("Accrued rent", "liability", "Current liabilities"), ("Deferred revenue", "liability", "Current liabilities"), ("Sales tax payable", "liability", "Current liabilities"), ("Income tax payable", "liability", "Current liabilities"), ("Provision for income tax", "liability", "Current liabilities"), ("Cash at bank", "asset", "Current assets"),
     ("Accounts receivable", "asset", "Current assets"), ("Prepaid expenses", "asset", "Current assets"), ("Accumulated depreciation", "asset", "Fixed assets"),
     ("Office equipment", "asset", "Fixed assets"), ("Accounts payable", "liability", "Current liabilities"), ("GST payable", "liability", "Current liabilities"),
     ("Share capital", "equity", "Equity"), ("Retained earnings", "equity", "Equity")])
@@ -245,10 +245,10 @@ def test_monthly_budget_is_matched_by_normalised_month_and_replaced_not_doubled(
     lines = [{"line": "Sales", "section": "income", "months": {"Aug-26": {"actual": 100, "budget": 0}}}, {"line": "Rent", "section": "expense", "months": {"Aug-26": {"actual": 40, "budget": 0}}}]
     rows = [{"line": "Sales A", "amounts": {"August 2026": D(60), "Sep-26": D(70)}}, {"line": "Sales B", "amounts": {"Aug 26": D(30)}}, {"line": "Rent", "amounts": {"Aug-26": D(35), "FY total": D(999)}}]
     confirmed = {"Sales A": "Sales", "Sales B": "Sales", "Rent": "Rent", "Ghost": "Nope"}
-    out, months, skipped = apply_budget_monthly(lines, rows, confirmed)
+    out, months, skipped, ignored = apply_budget_monthly(lines, rows, confirmed)
     sales = out[0]["months"]
     assert sales["Aug-26"] == {"actual": 100, "budget": D(90)} and sales["Sep-26"] == {"actual": 0, "budget": D(70)}      # two rows aimed at one line add; a new month appears
-    assert months == ["Aug-26", "Sep-26"] and skipped == ["FY total"] and out[1]["months"]["Aug-26"]["budget"] == D(35)
-    again, _, _ = apply_budget_monthly(out, rows, confirmed)
+    assert months == ["Aug-26", "Sep-26"] and skipped == ["FY total"] and ignored == [] and out[1]["months"]["Aug-26"]["budget"] == D(35)
+    again, *_ = apply_budget_monthly(out, rows, confirmed)
     assert again[0]["months"]["Aug-26"]["budget"] == D(90)                                                                # loading the same file twice does not double it
     assert lines[0]["months"]["Aug-26"]["budget"] == 0                                                                    # the input is not changed

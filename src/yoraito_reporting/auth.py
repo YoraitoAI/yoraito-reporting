@@ -30,7 +30,10 @@ import re
 import secrets
 import threading
 import time
+import uuid
 from pathlib import Path
+
+from .atomic import replace
 
 ROLES = ("admin", "approver", "preparer", "viewer")
 PERMISSIONS: dict[str, frozenset[str]] = {
@@ -86,16 +89,27 @@ class UserStore:
         self._lock = threading.RLock()
 
     def _read(self) -> dict[str, dict]:
+        """The accounts. A missing file means no accounts yet; a damaged one is an **error**, never "empty": treating it as empty
+        would let the next create or admin sync overwrite the file and silently delete every other account."""
         try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return {}
+        except OSError as exc:
+            raise AuthError(f"The accounts file cannot be read ({exc}).") from None
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise AuthError(f"The accounts file {self.path.name} is damaged. Restore it from a backup: it has NOT been overwritten.")
+        return data
 
     def _write(self, users: dict[str, dict]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
+        tmp = self.path.with_name(f"{self.path.name}.{uuid.uuid4().hex}.tmp")
         tmp.write_text(json.dumps(users, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.path)
+        replace(tmp, self.path)
 
     @staticmethod
     def _public(u: dict) -> dict:
@@ -243,6 +257,21 @@ class Throttle:
             self._f[key] = fails
             return int(self.window - (now - fails[0])) + 1 if len(fails) >= self.limit else 0
 
+    def try_acquire(self, key: str) -> int:
+        """Check and record in ONE step: 0 if this attempt may go ahead (and it is counted), else the seconds to wait.
+
+        Doing the check and the recording separately lets many parallel guesses all pass the check before any is counted.
+        """
+        now = time.time()
+        with self._lock:
+            fails = [t for t in self._f.get(key, []) if now - t < self.window]
+            if len(fails) >= self.limit:
+                self._f[key] = fails
+                return int(self.window - (now - fails[0])) + 1
+            fails.append(now)
+            self._f[key] = fails
+            return 0
+
     def failure(self, key: str) -> None:
         with self._lock:
             self._f.setdefault(key, []).append(time.time())
@@ -256,7 +285,8 @@ class Auth:
     def __init__(self, root: Path) -> None:
         self.users = UserStore(root / "users.json")
         self.sessions = SessionStore(self.users)
-        self.throttle = Throttle()
+        self.throttle = Throttle()                    # per client and username
+        self.user_throttle = Throttle(limit=15)       # per username, whatever the client: a spread-out guesser still hits a wall
         password = os.environ.get("YORAITO_ADMIN_PASSWORD")
         if password:
             try:

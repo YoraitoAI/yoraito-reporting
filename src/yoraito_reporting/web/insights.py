@@ -16,9 +16,11 @@ Every number is computed by deterministic ``Decimal`` code; amounts leave this A
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
+import threading
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -27,7 +29,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from yoraito_reporting import analysis, auth, budget, checks, executive_summary, mis_report, revenue_fx, tb_mapping, trial_balance
+from yoraito_reporting import analysis, auth, budget, cashflow, checks, executive_summary, mis_report, revenue_fx, tb_mapping, trial_balance
 from yoraito_reporting.datasets import DatasetError, DatasetStore
 from yoraito_reporting.events import EventLog
 from yoraito_reporting.review import ReviewError, ReviewStore, data_hash
@@ -62,12 +64,36 @@ def _auth() -> auth.Auth:
     return auth.get_auth(data_folder())
 
 
+_singletons: dict[tuple, Any] = {}
+_singletons_lock = threading.Lock()
+
+
+def _shared(kind: str, factory):
+    """One store object per kind and data folder for the whole process. Their locks only protect anything if every request uses
+    the SAME object: a new store per request would give each request its own lock and let two writers collide."""
+    key = (kind, str(data_folder().resolve()))
+    with _singletons_lock:
+        if key not in _singletons:
+            _singletons[key] = factory()
+        return _singletons[key]
+
+
 def _datasets() -> DatasetStore:
-    return DatasetStore(data_folder())
+    return _shared("datasets", lambda: DatasetStore(data_folder()))
+
+
+def _mapping_store() -> tb_mapping.MappingStore:
+    return _shared("mapping", lambda: tb_mapping.MappingStore(data_folder()))
 
 
 def _review_store() -> ReviewStore:
-    return ReviewStore(EventLog(data_folder() / "reviews.jsonl"))
+    return _shared("review", lambda: ReviewStore(EventLog(data_folder() / "reviews.jsonl")))
+
+
+def _check_unchanged(rec: dict, expected: str | None) -> None:
+    """Optimistic concurrency: refuse to write over a dataset that changed since this person opened it."""
+    if expected and rec.get("updated_at") != expected:
+        raise HTTPException(status_code=409, detail="This dataset was changed by someone else since you opened it. Reload the page and try again.")
 
 
 def _json(obj: Any, status: int = 200) -> JSONResponse:
@@ -87,7 +113,10 @@ def _check_origin(request: Request) -> None:
 
 def require(permission: str = "view"):
     def dependency(request: Request) -> dict:
-        user = _auth().sessions.resolve(request.cookies.get(COOKIE))
+        try:
+            user = _auth().sessions.resolve(request.cookies.get(COOKIE))
+        except auth.AuthError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
         if not user:
             raise HTTPException(status_code=401, detail="Sign in to continue.")
         if request.method not in _SAFE:
@@ -154,7 +183,10 @@ def demo_data(broken: bool = False) -> dict:
 def api_me(request: Request):
     """Who is signed in, and whether any account exists at all (the login page needs both)."""
     a = _auth()
-    return _json(_me(a.sessions.resolve(request.cookies.get(COOKIE)), a.users.configured()))
+    try:
+        return _json(_me(a.sessions.resolve(request.cookies.get(COOKIE)), a.users.configured()))
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
 @router.post("/api/auth/login")
@@ -163,18 +195,22 @@ def api_login(request: Request, body: dict):
     a = _auth()
     username = str(body.get("username", "")).strip()
     password = str(body.get("password", ""))
-    if not a.users.configured():
+    try:
+        configured = a.users.configured()
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    if not configured:
         raise HTTPException(status_code=503, detail="No account is set up yet. Start the server with YORAITO_ADMIN_PASSWORD set, "
                                                     "or run: python -m yoraito_reporting.auth create-user NAME --role admin")
-    key = f"{request.client.host if request.client else '?'}|{username.lower()}"
-    wait = a.throttle.blocked_for(key)
-    if wait:
+    key, ukey = f"{request.client.host if request.client else '?'}|{username.lower()}", username.lower()
+    wait = a.throttle.try_acquire(key) or a.user_throttle.try_acquire(ukey)     # count the attempt BEFORE the slow password check, atomically:
+    if wait:                                                                    # parallel guesses cannot all slip past a lockout updated afterwards
         raise HTTPException(status_code=429, detail=f"Too many failed attempts. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
     user = a.users.authenticate(username, password)
     if not user:
-        a.throttle.failure(key)
         raise HTTPException(status_code=401, detail="Wrong username or password.")     # the same message whichever was wrong
     a.throttle.clear(key)
+    a.user_throttle.clear(ukey)
     resp = _json(_me(user, True))                         # the cookie must be set on the response we actually return
     _set_session(resp, request, a.sessions.create(user["username"]))
     return resp
@@ -252,6 +288,8 @@ def run_analysis(data: dict) -> dict:
         raise ValueError("'lines' must be a non-empty list of {line, section, actual, budget}")
     months = data.get("months") or []
     picked = data.get("period_months") or []
+    if picked and not any(ln.get("months") for ln in lines):
+        picked = []                                           # a flat dataset has no months: a leftover period choice must not zero everything
     if picked:
         bad = [m for m in picked if months and m not in months]
         if bad:
@@ -285,6 +323,16 @@ def run_analysis(data: dict) -> dict:
     out["mom"] = analysis.mom_deltas(series, months) if series and months else []
     out["trend"] = analysis.monthly_trend(lines, months) if months else []
     out["line_months"] = analysis.line_months(lines, months) if months else {}
+    cur_key, tbp = (picked or months or [""])[-1], data.get("tb_periods") or {}
+    cur = tbp.get(cur_key)
+    if cur and cur.get("bs_lines"):                           # balance sheet and indirect cash flow, from the trial balances of this and the previous month
+        earlier = [k for k in tbp if trial_balance.month_key(k) < trial_balance.month_key(cur_key)]
+        prev = tbp.get(max(earlier, key=trial_balance.month_key)) if earlier else None
+        out["balance_sheet"] = {"period": cur_key, "lines": cur["bs_lines"], "totals": cur["balance_sheet"], "basis": cur.get("basis", "month"),
+                                "previous_period": max(earlier, key=trial_balance.month_key) if earlier else None, "previous_lines": prev["bs_lines"] if prev and prev.get("bs_lines") else None}
+        if prev and prev.get("bs_lines"):
+            out["cash_flow"] = {"period": cur_key, "previous_period": out["balance_sheet"]["previous_period"],
+                                **cashflow.indirect_cash_flow(prev["bs_lines"], cur["bs_lines"], cur.get("period_profit", 0), cur.get("depreciation", 0))}
     out["checks"] = checks.run_battery(check_input)
     out["narrative"] = executive_summary.narrative(
         bva, picked or months, data.get("client_name", ""), data.get("symbol", ""), data.get("style", "standard"),
@@ -338,7 +386,7 @@ def api_workspace(user: dict = Depends(require("view"))):
     active = store.ensure_seeded(demo_data)
     rec = store.get(active)
     return _json({"user": _me(user, True)["user"], "datasets": store.list(), "active_id": active, "title": rec["title"],
-                  "demo": rec.get("demo", False), "data": rec["data"]})
+                  "demo": rec.get("demo", False), "updated_at": rec.get("updated_at"), "data": rec["data"]})
 
 
 @router.get("/api/insights/datasets/{dataset_id}")
@@ -362,9 +410,11 @@ def api_dataset_create(body: dict, user: dict = Depends(require("edit"))):
 @router.put("/api/insights/datasets/{dataset_id}")
 def api_dataset_save(dataset_id: str, body: dict, user: dict = Depends(require("edit"))):
     data = _validated(body.get("data"))
+    store = _datasets()
     try:
-        _datasets().get(dataset_id)
-        rec = _datasets().save(dataset_id, data, title=body.get("title"))
+        with store._lock:
+            _check_unchanged(store.get(dataset_id), body.get("expected_updated_at"))
+            rec = store.save(dataset_id, data, title=body.get("title"))
     except DatasetError as exc:
         raise _bad(exc, 404) from None
     return _json({"id": rec["id"], "title": rec["title"]})
@@ -434,27 +484,41 @@ def api_tb_sample(period: str = "Aug-26", user: dict = Depends(require("view")))
 
 
 @router.post("/api/insights/tb/parse")
-async def api_tb_parse(file: UploadFile = File(...), user: dict = Depends(require("edit"))):
+async def api_tb_parse(file: UploadFile = File(...), strip_rollups: str = Form("true"), user: dict = Depends(require("edit"))):
     """Read a trial balance file and propose where each ledger goes in the MIS. Nothing is saved."""
     raw = await file.read(MAX_UPLOAD + 1)
     if len(raw) > MAX_UPLOAD:
         raise HTTPException(status_code=413, detail=f"File too large (limit {MAX_UPLOAD // (1024 * 1024)} MB).")
     try:
         grid = trial_balance.read_grid(raw, file.filename or "")
-        res = trial_balance.parse_trial_balance(grid)
+        res = trial_balance.parse_trial_balance(grid, strip_rollups=strip_rollups.lower() != "false")
     except trial_balance.TrialBalanceError as exc:
         raise _bad(exc) from None
-    proposals = tb_mapping.propose(res["accounts"], tb_mapping.MappingStore(data_folder()).get())
+    proposals = tb_mapping.propose(res["accounts"], _mapping_store().get())
     accounts = [{**p, "debit": a["debit"], "credit": a["credit"]} for a, p in zip(res["accounts"], proposals)]
-    lay = res["layout"]
-    return _json({"filename": file.filename, "period_guess": trial_balance.guess_period(file.filename or "", grid), "totals": res["totals"], "warnings": res["warnings"],
-                  "skipped": res["skipped"], "layout": {"header_row": lay["header_row"], "headers": lay["headers"], "mode": lay["mode"], "notes": lay["notes"]},
+    lay, guess = res["layout"], trial_balance.guess_period(file.filename or "", grid)
+    hint = None
+    try:                                                    # does this look like year to date rather than one month? (only a hint)
+        store = _datasets()
+        active = store.active_id()
+        rec = store.get(active) if active else None
+        if rec and rec["data"].get("tb_periods") and guess:
+            stm = tb_mapping.build_statements(res["accounts"], {a["name"]: {"section": p["section"], "group": p["group"], "line": p["line"]} for a, p in zip(res["accounts"], proposals) if p["section"]})
+            hint = tb_mapping.looks_cumulative(stm["pl"], rec["data"], guess)
+    except (DatasetError, KeyError, ValueError):
+        hint = None
+    return _json({"filename": file.filename, "period_guess": guess, "totals": res["totals"], "warnings": res["warnings"], "skipped": res["skipped"], "removed_rollups": res["removed_rollups"],
+                  "layout": {"header_row": lay["header_row"], "headers": lay["headers"], "mode": lay["mode"], "notes": lay["notes"]}, "cumulative_hint": hint,
                   "accounts": accounts, "sections": list(tb_mapping.SECTIONS)})
 
 
 @router.post("/api/insights/tb/build")
 def api_tb_build(body: dict, user: dict = Depends(require("edit"))):
-    """Build the MIS from a trial balance and the mapping a person confirmed; saves it as a dataset (new, or one more period of the active one)."""
+    """Build the MIS from a trial balance and the mapping a person confirmed; saves it as a dataset (new, or one more period of the active one).
+
+    ``basis`` says what the income and expense figures in the file cover: ``month`` (this month's movement) or ``ytd`` (the year so far:
+    converted to this month using ``fy_start``, the number of the month the financial year starts in).
+    """
     try:
         accounts = [{"name": str(a["name"]).strip(), "code": str(a.get("code", "")), "group": str(a.get("group", "")),
                      "debit": budget.to_decimal(a.get("debit"), "debit"), "credit": budget.to_decimal(a.get("credit"), "credit")} for a in body["accounts"]]
@@ -468,6 +532,7 @@ def api_tb_build(body: dict, user: dict = Depends(require("edit"))):
         period = trial_balance.normalize_month(body.get("period"))
         if not period:
             raise ValueError(f"{body.get('period')!r} is not a month: use something like Aug-26 or 2026-08.")
+        basis, fy_start = body.get("basis", "month"), int(body.get("fy_start", 1))
         stm = tb_mapping.build_statements(accounts, mapping)
         if not stm["pl"]:
             raise ValueError("No income or expense ledger is mapped, so there is nothing to report. Place the ledgers first.")
@@ -475,26 +540,31 @@ def api_tb_build(body: dict, user: dict = Depends(require("edit"))):
         store = _datasets()
         title = str(body.get("title") or "Trial balance report").strip()[:100]
         if body.get("mode") == "add":
-            active = store.ensure_seeded(demo_data)
-            rec = store.get(active)
-            if not rec["data"].get("tb_periods"):
-                raise ValueError("The active dataset was not built from trial balances, so a period cannot be added to it. Build a new dataset instead.")
-            data = _validated(tb_mapping.merge_period(rec["data"], period, stm, totals))
-            store.save(active, data, title=rec["title"])
+            with store._lock:                                # read, merge and write as one step
+                active = store.ensure_seeded(demo_data)
+                rec = store.get(active)
+                if body.get("dataset_id") and body["dataset_id"] != active:
+                    raise HTTPException(status_code=409, detail="The active dataset was changed since you opened this page. Reload and try again.")
+                _check_unchanged(rec, body.get("expected_updated_at"))
+                if not rec["data"].get("tb_periods"):
+                    raise ValueError("The active dataset was not built from trial balances, so a period cannot be added to it. Build a new dataset instead.")
+                data = _validated(tb_mapping.merge_period(rec["data"], period, stm, totals, basis=basis, fy_start=fy_start))
+                store.save(active, data, title=rec["title"])
             ds_id, ds_title = active, rec["title"]
         else:
-            data = _validated(tb_mapping.merge_period(None, period, stm, totals, title=title))
+            data = _validated(tb_mapping.merge_period(None, period, stm, totals, title=title, basis=basis, fy_start=fy_start))
             rec = store.create(title, data)
             store.activate(rec["id"])
             ds_id, ds_title = rec["id"], rec["title"]
-        remembered = tb_mapping.MappingStore(data_folder()).remember(mapping) if body.get("remember", True) else 0
+        remembered = _mapping_store().remember(mapping) if body.get("remember", True) else 0
     except HTTPException:
         raise
     except (ValueError, KeyError, TypeError, DatasetError) as exc:
         raise _bad(exc) from None
+    entry = data["tb_periods"][period]
     return _json({"id": ds_id, "title": ds_title, "period": period, "remembered": remembered,
-                  "summary": {"income": stm["income"], "expenses": stm["expenses"], "profit": stm["profit"], "mapped": stm["mapped"], "unmapped": stm["unmapped"],
-                              "unmapped_accounts": stm["unmapped_accounts"], "balance_sheet": stm["balance_sheet"],
+                  "summary": {"income": stm["income"], "expenses": stm["expenses"], "profit": stm["profit"], "period_profit": entry["period_profit"], "basis": basis,
+                              "mapped": stm["mapped"], "unmapped": stm["unmapped"], "unmapped_accounts": stm["unmapped_accounts"], "balance_sheet": stm["balance_sheet"],
                               "balanced": abs(totals["debit"] - totals["credit"]) <= Decimal("0.5")}}, 201)
 
 
@@ -504,11 +574,10 @@ def api_budget_apply_monthly(body: dict, user: dict = Depends(require("edit"))):
     try:
         rows = [{"line": r["line"], "amounts": {m: budget.to_decimal(v) for m, v in r["amounts"].items()}} for r in body["rows"]]
         data = body["data"]
-        lines, months, skipped = budget.apply_budget_monthly(data["lines"], rows, body.get("confirmed") or {})
+        lines, months, skipped, ignored = budget.apply_budget_monthly(data["lines"], rows, body.get("confirmed") or {}, allowed_months=data.get("months") or [])
     except (ValueError, KeyError, TypeError) as exc:
         raise _bad(exc) from None
-    data = {**data, "lines": lines, "months": sorted({*(data.get("months") or []), *months}, key=trial_balance.month_key)}
-    return _json({"data": data, "months_filled": months, "not_months": skipped})
+    return _json({"data": {**data, "lines": lines}, "months_filled": months, "not_months": skipped, "ignored_months": ignored})
 
 
 # -- review and sign-off ------------------------------------------------------------------------------------------
@@ -519,13 +588,35 @@ def _rid(report_id: str) -> str:
     return report_id
 
 
-def _fingerprint(data: dict | None) -> str | None:
-    """What a decision is about: the numbers, not the presentation."""
-    if not data:
-        return None
-    keys = ("lines", "tb", "tb_periods", "trial_balance", "balance_sheet", "fx_lines", "mapped", "unmapped", "period_months", "tolerance_pct",
-            "reported_profit", "tax", "reported_pat")
-    return data_hash({k: data[k] for k in keys if k in data})
+def _report_data(report_id: str) -> dict:
+    """The data a review is about, loaded **from the saved dataset named in the report id** (``<dataset>:<months>``).
+
+    The request never supplies it: if it did, an approver could send a clean dataset and approve a bad one.
+    """
+    dataset_id, _, rest = report_id.partition(":")
+    try:
+        data = copy.deepcopy(_datasets().get(dataset_id)["data"])
+    except DatasetError:
+        raise HTTPException(status_code=404, detail="There is no saved dataset for this report.") from None
+    if rest and rest != "all":
+        picked, months = rest.split("+"), data.get("months") or []
+        bad = [m for m in picked if m not in months]
+        if bad:
+            raise HTTPException(status_code=422, detail=f"unknown period month(s): {', '.join(bad)}")
+        data["period_months"] = picked
+    return data
+
+
+def _fingerprint(data: dict) -> str:
+    """What a decision is about: the figures of the period on screen (and the trial balance and FX behind them), not the whole file.
+
+    Adding next month's trial balance must not invalidate this month's approval, so only the selected period counts.
+    """
+    res = run_analysis(data)
+    key = (res["period_months"] or [""])[-1]
+    return data_hash({"rows": [(r["line"], r["section"], str(r["actual"]), str(r["budget"])) for r in res["bva"]["rows"]], "period": res["period_months"],
+                      "tolerance": str(res["bva"]["tolerance_pct"]), "tb": (data.get("tb_periods") or {}).get(key), "fx": data.get("fx_lines"),
+                      "flat": {k: data.get(k) for k in ("tb", "balance_sheet", "mapped", "unmapped")}})
 
 
 @router.get("/api/insights/review/{report_id}")
@@ -533,19 +624,27 @@ def api_review_get(report_id: str, user: dict = Depends(require("view"))):
     return _json(_review_store().status(_rid(report_id)))
 
 
+def _stale_aware_status(rid: str) -> dict:
+    try:
+        return _review_store().status(rid, _fingerprint(_report_data(rid)))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _bad(exc) from None
+
+
 @router.post("/api/insights/review/{report_id}/status")
 def api_review_status(report_id: str, body: dict, user: dict = Depends(require("view"))):
-    """Status, marked stale if ``data`` differs from what was approved."""
-    return _json(_review_store().status(_rid(report_id), _fingerprint(body.get("data"))))
+    """Status, marked stale if the saved figures differ from what was approved. (Anything in ``body`` is ignored.)"""
+    return _json(_stale_aware_status(_rid(report_id)))
 
 
 @router.post("/api/insights/review/{report_id}/comment")
 def api_review_comment(report_id: str, body: dict, user: dict = Depends(require("comment"))):
+    rid = _rid(report_id)
     try:
-        _review_store().comment(_rid(report_id), user["username"], body.get("text", ""), body.get("line"))
+        _review_store().comment(rid, user["username"], body.get("text", ""), body.get("line"))
     except ReviewError as exc:
         raise _bad(exc, 400) from None
-    return _json(_review_store().status(_rid(report_id), _fingerprint(body.get("data"))))
+    return _json(_stale_aware_status(rid))
 
 
 _ACTION_PERMISSION = {"submit": "submit", "approve": "decide", "reject": "decide", "reopen": "decide"}
@@ -557,10 +656,11 @@ def api_review_act(report_id: str, action: str, request: Request, body: dict):
     if permission is None:
         raise HTTPException(status_code=400, detail=f"Unknown action {action!r}. Use submit, approve, reject or reopen.")
     user = require(permission)(request)
-    data = body.get("data")
+    rid = _rid(report_id)
+    data = _report_data(rid)
     try:
-        battery = run_analysis(data)["checks"] if data else None        # the same checks the user saw on screen
-        res = _review_store().act(_rid(report_id), action, user["username"], body.get("comment", ""), _fingerprint(data), battery)
+        analysis_result = run_analysis(data)                 # the checks come from the SAVED data, the same figures the report shows
+        res = _review_store().act(rid, action, user["username"], body.get("comment", ""), _fingerprint(data), analysis_result["checks"])
     except ReviewError as exc:
         raise _bad(exc, 400) from None
     except (ValueError, KeyError, TypeError) as exc:
