@@ -395,6 +395,47 @@ def nfc_ep(body: dict):
     return JSONResponse(content=consolidate_non_financial(body.get("entities", {}), body.get("metric", "revenue")))
 
 
+@app.post("/api/reports/branded")
+def branded_report(body: dict):
+    from yoraito_reporting.branded_reports import branded_pdf, branded_pptx
+    from fastapi.responses import Response
+    fmt = body.get("format", "pdf")
+    title = body.get("title", "Report")
+    lines = body.get("lines", [])
+    brand = body.get("brand", {})
+    commentary = body.get("commentary")
+    if fmt == "pptx":
+        data = branded_pptx(title, lines, brand=brand, commentary=commentary)
+        return Response(content=data, media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                       headers={"Content-Disposition": "attachment; filename=branded.pptx"})
+    data = branded_pdf(title, lines, brand=brand, commentary=commentary)
+    return Response(content=data, media_type="application/pdf",
+                   headers={"Content-Disposition": "attachment; filename=branded.pdf"})
+
+
+@app.post("/api/reports/schedule")
+def schedule_report_ep(body: dict):
+    from yoraito_reporting.scheduled_reports import schedule_report
+    return JSONResponse(content=schedule_report(body.get("report_id", ""), body.get("schedule", "daily"),
+                                               body.get("recipients", []), body.get("format", "pdf")))
+
+
+@app.post("/api/lineage/sidecar")
+def lineage_sidecar(body: dict):
+    import json
+    from yoraito_reporting.lineage import LineageStore
+    from yoraito_core.storage import SnapshotStore
+    from yoraito_reporting.paths import snapshot_root
+    store = SnapshotStore(snapshot_root())
+    kpi_id = body.get("kpi_id", "")
+    period = body.get("period")
+    tenant_id = body.get("tenant_id", "default")
+    rows = LineageStore.drill_down(store, tenant_id, kpi_id, period)
+    sidecar = {"kpi_id": kpi_id, "period": period, "lineage": rows,
+               "exported_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()}
+    return JSONResponse(content=sidecar)
+
+
 @app.get("/api/dashboard")
 def dashboard(values: dict | None = None):
     from yoraito_reporting.dashboard import dashboard_data

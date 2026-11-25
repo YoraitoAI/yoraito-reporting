@@ -199,3 +199,21 @@ def test_nfc_endpoint():
     r = client.post("/api/non_financial_consolidation", json={"entities": {"A": {"employees": 10}}, "metric": "employees"})
     assert r.status_code == 200
     assert r.json()["total"] == 10
+
+
+def test_branded_endpoint():
+    r = client.post("/api/reports/branded", json={"title": "BP", "lines": ["L1"], "brand": {"company_name": "Acme"}})
+    assert r.status_code == 200
+    assert r.content.startswith(b"%PDF")
+
+
+def test_schedule_endpoint():
+    r = client.post("/api/reports/schedule", json={"report_id": "r1", "schedule": "daily", "recipients": ["a@b.com"]})
+    assert r.status_code == 200
+    assert r.json()["status"] == "scheduled"
+
+
+def test_sidecar_endpoint():
+    r = client.post("/api/lineage/sidecar", json={"kpi_id": "rev", "tenant_id": "default"})
+    assert r.status_code == 200
+    assert "lineage" in r.json()
