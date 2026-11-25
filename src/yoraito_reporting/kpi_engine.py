@@ -12,6 +12,7 @@ from .variance import (variance, variance_pct, prior_period_variance,
 
 def compute_kpis(values: dict[str, object]) -> dict[str, Decimal | None]:
     result: dict[str, Decimal | None] = {}
+    values = {"days": 365, **values}                    # the day-count KPIs (DSO, DPO, DIO) assume a year unless the caller says the figures cover fewer days
     for k in default_kpis():
         try:
             result[k.code] = evaluate_formula(k.formula, values)

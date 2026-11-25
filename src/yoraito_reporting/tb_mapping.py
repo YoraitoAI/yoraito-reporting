@@ -42,6 +42,9 @@ def _norm(text: str) -> str:
 
 # (pattern, section, group): evaluated in order on the ledger name; first match wins.
 NAME_RULES: list[tuple[re.Pattern, str, str]] = [(re.compile(p, _FLAG), s, g) for p, s, g in [
+    (r"interest on (fixed )?deposits?|interest (from|on) (bank|fd)|unreali[sz]ed gain|gain ?/ ?loss on|trusteeship|profit on sale", "income", "Other income"),
+    (r"brokerage|interest on tds|round(ing)? ?off|exchange (gain|loss)|unreali[sz]ed loss", "expense", "Admin"),
+    (r"profit (and|&) loss|\bp ?& ?l\b (a/?c|account)|appropriation account", "equity", "Equity"),
     (r"accumulated|provision for (depreciation|doubtful|bad)|allowance for", "asset", "Fixed assets"),
     (r"payable|payables|accrued|accruals?|deferred (revenue|income)|unearned|advances? (from|received)|customer deposits?|provision for|output (gst|vat|tax)|sales tax|tax payable|\bwithholding\b", "liability", "Current liabilities"),
     (r"prepaid|advance (to|paid)|deposit(s)? (paid|with)|security deposit|input (gst|vat|tax)|tds receivable|receivable|debtors?", "asset", "Current assets"),
@@ -50,7 +53,7 @@ NAME_RULES: list[tuple[re.Pattern, str, str]] = [(re.compile(p, _FLAG), s, g) fo
     (r"cost of (goods|sales|revenue)|\bcogs\b|\bpurchases?\b|\bdirect (cost|expense)|freight (in|inward)|raw materials?|materials? (used|consumed)", "expense", "Cost of sales"),
     (r"interest (paid|expense|on loan)|finance (cost|charge)|loan interest|bank interest", "expense", "Finance cost"),
     (r"deprecia|amorti[sz]", "expense", "Depreciation"),
-    (r"income tax|corporate tax|tax expense|current tax", "expense", "Tax"),
+    (r"income tax|corporate tax|tax expense|current tax|deferred tax(?! liabilit| asset)", "expense", "Tax"),
     (r"salar|wage|payroll|bonus|staff|employee|provident|\bpf\b|\besi\b|gratuity|contractor|freelanc|consultant fee", "expense", "Employee cost"),
     (r"market|advertis|promotion|\bads?\b|\bevents?\b|trade show|sponsor|\bseo\b|social media|brand", "expense", "Marketing"),
     (r"\brent\b|lease|electric|\bwater\b|power|utilit|maintenance|repairs?|cleaning|security (charge|service)", "expense", "Premises"),
@@ -83,6 +86,35 @@ def _by_code(code: str) -> tuple[str, str] | None:
         code[0], ("expense", "Other expenses") if code[0] in "6789" else None)
 
 
+# The top-level group of a ledger (Tally's primary groups and their common spellings) says which statement it belongs to.
+PRIMARY_GROUPS: list[tuple[re.Pattern, str]] = [(re.compile(p, _FLAG), s) for p, s in [
+    (r"capital account|reserves? (and|&)|partners?['’]? (capital|fund)|proprietor|share ?holders?", "equity"),
+    (r"current liabilit|loans? \(liabilit|secured loans?|unsecured loans?|borrowings|non.?current liabilit|duties (and|&) taxes", "liability"),
+    (r"fixed assets?|investments?|current assets?|non.?current assets?|deposits? \(asset|loans? (and|&) advances \(asset|misc\w* expenses \(asset", "asset"),
+    (r"sales accounts?|direct incomes?|indirect incomes?|^income\b|revenue", "income"),
+    (r"purchase accounts?|direct expenses?|indirect expenses?|^expenses?\b|cost of", "expense"),
+]]
+
+
+def _by_path(path: list[str], name: str) -> dict | None:
+    """Section, group and line from a Tally-style group path, or None when the top group is not one we know."""
+    if not path:
+        return None
+    top = next((sec for pat, sec in PRIMARY_GROUPS if pat.search(path[0])), None)
+    if not top:
+        return None
+    default = {"asset": "Current assets", "liability": "Current liabilities", "equity": "Equity", "income": "Revenue", "expense": "Other expenses"}[top]
+    if top == "asset" and re.search(r"fixed asset|non.?current asset", path[0], _FLAG):
+        default = "Fixed assets"
+    elif top == "asset" and re.search(r"investment", path[0], _FLAG):
+        default = "Investments"
+    elif top == "liability" and re.search(r"loan|borrowing", path[0], _FLAG):
+        default = "Loans"
+    group = next((g for pat, sec, g in NAME_RULES if sec == top and pat.search(name)), None) or (path[1] if len(path) > 1 else default)
+    line = path[1] if top in ("income", "expense") and len(path) > 1 else name          # the P&L is reported at sub-group level, as accountants do
+    return {"section": top, "group": group, "line": line}
+
+
 def _propose_core(account: dict, saved: dict[str, dict] | None = None) -> dict:
     """The proposed placement of one ledger: section, group, line, how it was decided and how sure we are."""
     name, group, code = account["name"], account.get("group", ""), account.get("code", "")
@@ -90,7 +122,19 @@ def _propose_core(account: dict, saved: dict[str, dict] | None = None) -> dict:
     base = {"name": name, "code": code, "tb_group": group}
     if saved and key in saved:
         s = saved[key]
-        return {**base, "section": s["section"], "group": s.get("group", ""), "line": s.get("line") or name, "method": "saved", "confidence": 1.0}
+        return {**base, "section": s["section"], "group": s.get("group", ""), "line": s.get("line") or name, "method": "saved", "confidence": 1.0, **({"net": True} if s.get("net") else {})}
+    if re.search(r"profit (and|&) loss|\bp ?& ?l\b (a/?c|account)|appropriation account|retained earnings", name, _FLAG):
+        return {**base, "section": "equity", "group": "Equity", "line": name, "method": "name-rule", "confidence": 0.85}          # wherever the file lists it, this is never an expense
+    code_text = str(code or "").strip()
+    if code_text and not re.fullmatch(r"[\d\s.]+[A-Za-z]?", code_text) and code_text.upper() not in ("IT", "DT"):
+        # a text code is the accountant's own MIS line for this ledger ("GST Input tax credit", "Statutory dues payable")
+        base_p = _by_path(account.get("path") or [], name)
+        sec_p = base_p["section"] if base_p else next((s2 for pat, s2, g2 in NAME_RULES if pat.search(name)), None)
+        if sec_p:
+            return {**base, "section": sec_p, "group": (base_p or {}).get("group") or next((g2 for pat, s2, g2 in NAME_RULES if s2 == sec_p and pat.search(name)), ""), "line": code_text, "method": "accountant-code", "confidence": 0.95}
+    placed = _by_path(account.get("path") or [], name)
+    if placed:
+        return {**base, **placed, "method": "tally-group", "confidence": 0.9}
     gnorm = _norm(group)
     if gnorm in TYPE_WORDS:
         sec = TYPE_WORDS[gnorm]
@@ -129,12 +173,21 @@ def propose(accounts: list[dict], saved: dict[str, dict] | None = None) -> list[
     return [propose_one(a, saved) for a in accounts]
 
 
-def build_statements(accounts: list[dict], mapping: dict[str, dict]) -> dict:
+# contra accounts reduce the asset they belong to, so a credit balance there is never split off to the liability side
+CONTRA = re.compile(r"accumulated|allowance for|provision for (depreciation|doubtful|bad|impairment)|impairment|less:", re.IGNORECASE)
+
+
+def build_statements(accounts: list[dict], mapping: dict[str, dict], gross: bool = False) -> dict:
     """P&L lines, balance-sheet lines and totals, and mapping coverage from accounts and a confirmed mapping.
 
     ``mapping`` is ``{ledger name: {"section", "group", "line"?}}``. A ledger with no (or an unknown) section is *unmapped*:
     it is left out and reported, because including a guess would put a wrong number in the report. Ledgers that share a
     line name are added together (the first group wins).
+
+    ``gross=True`` presents balance-sheet ledgers the way statutory accounts do: a debit balance inside a liability (GST input credit,
+    a supplier you have paid in advance) is shown as an **asset**, and a credit balance inside an asset (an overdrawn bank) as a **liability**,
+    instead of being netted off. A group ledger that carries both debits and credits (Sundry Creditors with some suppliers owed and some
+    paid in advance) is split by side. Equity stays net. Total assets and total liabilities both grow by the same amount, so the sheet still balances.
     """
     pl: dict[tuple[str, str], list] = {}
     bs: dict[tuple[str, str], list] = {}
@@ -154,6 +207,18 @@ def build_statements(accounts: list[dict], mapping: dict[str, dict]) -> dict:
         elif section in ("income", "expense"):
             entry = pl.setdefault((section, line), [Decimal(0), group])
             entry[0] += -net if section == "income" else net
+            mapped += 1
+        elif gross and not m.get("net") and not CONTRA.search(line) and section in ("asset", "liability"):          # "net": an offset a person asked for (tax provision against advance tax), shown as one signed figure
+            own, other = (a["debit"], a["credit"]) if section == "asset" else (a["credit"], a["debit"])
+            other_sec = "liability" if section == "asset" else "asset"
+            totals[section] += own
+            if own or not other:                                                    # a ledger that sits wholly on the other side leaves no empty line behind
+                entry = bs.setdefault((section, line), [Decimal(0), group])
+                entry[0] += own
+            if other:
+                totals[other_sec] += other
+                moved = bs.setdefault((other_sec, f"{line} ({'credit' if section == 'asset' else 'debit'} balance)"), [Decimal(0), "Other credit balances" if other_sec == "liability" else "Advances and other debit balances"])
+                moved[0] += other
             mapped += 1
         elif section in totals:
             amount = net if section == "asset" else -net
@@ -285,7 +350,7 @@ class MappingStore:
             return {}
 
     def remember(self, mapping: dict[str, dict]) -> int:
-        clean = {_norm(n): {"section": m["section"], "group": m.get("group", ""), "line": m.get("line") or n}
+        clean = {_norm(n): {"section": m["section"], "group": m.get("group", ""), "line": m.get("line") or n, **({"net": True} if m.get("net") else {})}
                  for n, m in mapping.items() if m.get("section") in SECTIONS}
         if not clean:
             return 0
