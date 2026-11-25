@@ -159,3 +159,43 @@ def test_lineage_chain_endpoint():
     r = client.post("/api/lineage/chain", json={"kpi_id": "rev", "tenant_id": "default"})
     assert r.status_code == 200
     assert "levels" in r.json()
+
+
+def test_divisional_endpoint():
+    r = client.post("/api/divisional", json={"rows": [{"department": "Sales", "revenue": 100, "expenses": 40}], "dimension": "department"})
+    assert r.status_code == 200
+
+
+def test_goalseek_endpoint():
+    r = client.post("/api/goalseek", json={"target": 1000, "current": 800, "driver": "revenue", "sensitivity": 0.5})
+    assert r.status_code == 200
+    assert "gap" in r.json()
+
+
+def test_sharing_endpoint():
+    r = client.post("/api/sharing/share", json={"report_id": "r1", "emails": ["a@b.com"], "role": "viewer"})
+    assert r.status_code == 200
+    assert r.json()["shared"] is True
+
+
+def test_presentation_endpoint():
+    r = client.post("/api/presentation", json={"report": {"id": "r1", "title": "R"}})
+    assert r.status_code == 200
+    assert r.json()["mode"] == "presentation"
+
+
+def test_observation_endpoint():
+    r = client.post("/api/observation", json={"values": {"revenue": 100}, "rules": [{"kpi": "revenue", "operator": ">", "threshold": 50, "message": "high"}]})
+    assert r.status_code == 200
+    assert len(r.json()["messages"]) == 1
+
+
+def test_notifications_endpoint():
+    r = client.post("/api/notifications", json={"action": "create", "user_id": "u1", "title": "T", "message": "M"})
+    assert r.status_code == 200
+
+
+def test_nfc_endpoint():
+    r = client.post("/api/non_financial_consolidation", json={"entities": {"A": {"employees": 10}}, "metric": "employees"})
+    assert r.status_code == 200
+    assert r.json()["total"] == 10

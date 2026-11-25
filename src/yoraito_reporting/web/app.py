@@ -316,6 +316,77 @@ def access_share(body: dict):
     return JSONResponse(content=share_report(body.get("report_id", ""), body.get("user_id", ""), body.get("role", "viewer")))
 
 
+@app.post("/api/divisional")
+def divisional(body: dict):
+    from yoraito_reporting.divisional import divisional_summary, divisional_comparison
+    import json
+    rows = body.get("rows", [])
+    dimension = body.get("dimension", "department")
+    result = divisional_summary(rows, dimension)
+    return JSONResponse(content=json.loads(json.dumps(result, default=str)))
+
+
+@app.post("/api/goalseek")
+def goalseek_ep(body: dict):
+    from yoraito_reporting.goalseek import goalseek, scenario_analysis
+    from decimal import Decimal
+    import json
+    if "scenarios" in body:
+        return JSONResponse(content=scenario_analysis(body.get("base", {}), body.get("scenarios", {})))
+    r = goalseek(Decimal(str(body.get("target", 0))), Decimal(str(body.get("current", 0))),
+                 body.get("driver", "revenue"), Decimal(str(body.get("sensitivity", 0.01))))
+    return JSONResponse(content=json.loads(json.dumps(r, default=str)))
+
+
+@app.post("/api/sharing/share")
+def sharing_share(body: dict):
+    from yoraito_reporting.sharing import share_report_email
+    return JSONResponse(content=share_report_email(body.get("report_id", ""), body.get("emails", []),
+                                                  body.get("role", "viewer"), body.get("message", "")))
+
+
+@app.post("/api/presentation")
+def presentation_ep(body: dict):
+    from yoraito_reporting.presentation import presentation_mode
+    return JSONResponse(content=presentation_mode(body.get("report", {}), body.get("slides")))
+
+
+@app.post("/api/comments")
+def comments_add(body: dict):
+    from yoraito_reporting.comments import add_comment, list_comments
+    from yoraito_reporting.events import EventLog
+    from yoraito_reporting.paths import events_path
+    log = EventLog(events_path())
+    action = body.get("action", "add")
+    if action == "list":
+        return JSONResponse(content=list_comments(body.get("report_id", ""), log))
+    c = add_comment(body.get("report_id", ""), body.get("user_id", ""), body.get("text", ""), log)
+    return JSONResponse(content=c)
+
+
+@app.post("/api/observation")
+def observation_ep(body: dict):
+    from yoraito_reporting.observation import auto_observe
+    return JSONResponse(content={"messages": auto_observe(body.get("values", {}), body.get("rules"))})
+
+
+@app.post("/api/notifications")
+def notifications_ep(body: dict):
+    from yoraito_reporting.notifications import create_notification, list_notifications
+    action = body.get("action", "create")
+    if action == "list":
+        return JSONResponse(content=list_notifications(body.get("user_id", ""), body.get("notifications", [])))
+    n = create_notification(body.get("user_id", ""), body.get("title", ""), body.get("message", ""),
+                            body.get("type", "info"))
+    return JSONResponse(content=n)
+
+
+@app.post("/api/non_financial_consolidation")
+def nfc_ep(body: dict):
+    from yoraito_reporting.non_financial_consolidation import consolidate_non_financial
+    return JSONResponse(content=consolidate_non_financial(body.get("entities", {}), body.get("metric", "revenue")))
+
+
 @app.get("/api/dashboard")
 def dashboard(values: dict | None = None):
     from yoraito_reporting.dashboard import dashboard_data
