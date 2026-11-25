@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from yoraito_reporting import analysis, auth, budget, cashflow, checks, executive_summary, health, mis_report, revenue_fx, tb_mapping, trial_balance
+from yoraito_reporting import adjustments, analysis, auth, budget, cashflow, checks, executive_summary, health, mis_pack, mis_report, revenue_fx, tally_tb, tb_mapping, trial_balance
 from yoraito_reporting.datasets import DatasetError, DatasetStore
 from yoraito_reporting.events import EventLog
 from yoraito_reporting.review import ReviewError, ReviewStore, data_hash
@@ -372,6 +372,24 @@ def api_mis(body: dict, user: dict = Depends(require("view"))):
     return Response(content=xlsx, media_type=_XLSX, headers={"Content-Disposition": 'attachment; filename="mis-report.xlsx"'})
 
 
+@router.post("/api/insights/report/mis-pack")
+def api_mis_pack(body: dict, user: dict = Depends(require("view"))):
+    """The monthly MIS pack (Summary P&L, Summary BS with a check row, cash flow, metrics, budget, adjustments) for a saved dataset."""
+    try:
+        store = _datasets()
+        dataset_id = body.get("dataset_id") or store.active_id()
+        if not dataset_id:
+            raise ValueError("There is no dataset to export.")
+        rec = store.get(dataset_id)
+        xlsx = mis_pack.build_pack(rec["data"])
+    except DatasetError as exc:
+        raise _bad(exc, 404) from None
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _bad(exc) from None
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", rec["title"])[:60].strip("-") or "mis"
+    return Response(content=xlsx, media_type=_XLSX, headers={"Content-Disposition": f'attachment; filename="{safe}-mis-pack.xlsx"'})
+
+
 # -- saved datasets -----------------------------------------------------------------------------------------------
 
 def _validated(data: Any) -> dict:
@@ -494,6 +512,13 @@ async def api_tb_parse(file: UploadFile = File(...), strip_rollups: str = Form("
     raw = await file.read(MAX_UPLOAD + 1)
     if len(raw) > MAX_UPLOAD:
         raise HTTPException(status_code=413, detail=f"File too large (limit {MAX_UPLOAD // (1024 * 1024)} MB).")
+    if raw[:2] == b"PK" or (file.filename or "").lower().endswith(".xlsx"):             # a Tally-style file with several months side by side?
+        try:
+            multi = tally_tb.parse(raw, file.filename or "")
+        except trial_balance.TrialBalanceError:
+            multi = None
+        if multi and multi["periods"]:
+            return _json(_multi_parse_response(multi, file.filename or ""))
     try:
         grid = trial_balance.read_grid(raw, file.filename or "")
         res = trial_balance.parse_trial_balance(grid, strip_rollups=strip_rollups.lower() != "false")
@@ -571,6 +596,101 @@ def api_tb_build(body: dict, user: dict = Depends(require("edit"))):
                   "summary": {"income": stm["income"], "expenses": stm["expenses"], "profit": stm["profit"], "period_profit": entry["period_profit"], "basis": basis,
                               "mapped": stm["mapped"], "unmapped": stm["unmapped"], "unmapped_accounts": stm["unmapped_accounts"], "balance_sheet": stm["balance_sheet"],
                               "balanced": abs(totals["debit"] - totals["credit"]) <= Decimal("0.5")}}, 201)
+
+
+def _multi_parse_response(multi: dict, filename: str) -> dict:
+    """The months of a multi-month file, each ledger once (placed from its group path), and how well each month balances."""
+    latest_first = list(reversed(multi["periods"]))
+    seen: dict[str, dict] = {}
+    for p in latest_first:
+        for a in p["accounts"]:
+            seen.setdefault(a["name"], a)
+    ledgers = list(seen.values())
+    proposals = tb_mapping.propose(ledgers, _mapping_store().get())
+    out_ledgers = [{**pr, "debit": a["debit"], "credit": a["credit"], "path": a["path"]} for a, pr in zip(ledgers, proposals)]
+    periods = [{"period": p["period"], "debit": p["debit"], "credit": p["credit"], "difference": p["debit"] - p["credit"], "balanced": p["balanced"], "count": len(p["accounts"]),
+                "accounts": [{"name": a["name"], "code": a["code"], "group": a["group"], "debit": a["debit"], "credit": a["credit"]} for a in p["accounts"]]} for p in multi["periods"]]
+    return {"multi": True, "filename": filename, "sheet": multi["sheet"], "warnings": multi["warnings"], "skipped": multi["skipped"], "layout": multi["layout"],
+            "periods": periods, "accounts": out_ledgers, "sections": list(tb_mapping.SECTIONS), "period_guess": multi["periods"][-1]["period"]}
+
+
+@router.post("/api/insights/tb/build-multi")
+def api_tb_build_multi(body: dict, user: dict = Depends(require("edit"))):
+    """Build several months from one multi-month file in a single step: all of them are saved, or none.
+
+    ``periods`` is ``[{"period", "accounts": [{name, code, group, debit, credit}]}]``; ``mapping`` places every ledger once for all months;
+    ``adjustments`` are entries (month, ledger, debit or credit, reason) added to a month's trial balance before its statements are built.
+    """
+    try:
+        mapping = body.get("mapping") or {}
+        bad = sorted({str(m.get("section")) for m in mapping.values() if m.get("section") not in (None, "") and m.get("section") not in tb_mapping.SECTIONS})
+        if bad:
+            raise ValueError(f"unknown section(s): {', '.join(bad)}. Use one of: {', '.join(tb_mapping.SECTIONS)}")
+        mapping = {n: m for n, m in mapping.items() if m.get("section")}
+        raw_periods = body.get("periods")
+        if not isinstance(raw_periods, list) or not raw_periods:
+            raise ValueError("periods must be a non-empty list")
+        built = []
+        for item in raw_periods:
+            label = trial_balance.normalize_month(item.get("period"))
+            if not label:
+                raise ValueError(f"{item.get('period')!r} is not a month: use something like Aug-26.")
+            accs = [{"name": str(a["name"]).strip(), "code": str(a.get("code", "")), "group": str(a.get("group", "")),
+                     "debit": budget.to_decimal(a.get("debit"), "debit"), "credit": budget.to_decimal(a.get("credit"), "credit")} for a in item["accounts"]]
+            if not accs or any(not a["name"] for a in accs):
+                raise ValueError(f"{label}: accounts must be a non-empty list with a name on every row")
+            built.append((label, accs))
+        labels = [b[0] for b in built]
+        if len(set(labels)) != len(labels):
+            raise ValueError("the same month appears twice in this upload")
+        built.sort(key=lambda b: trial_balance.month_key(b[0]))
+        adjs = adjustments.normalise(body.get("adjustments"), user["username"])
+        unknown = sorted({a["period"] for a in adjs} - set(labels))
+        if unknown:
+            raise ValueError(f"adjustment(s) for {', '.join(unknown)}, which is not one of the months being built")
+        basis, fy_start = body.get("basis", "month"), int(body.get("fy_start", 1))
+        results = []
+        store = _datasets()
+        title = str(body.get("title") or "Trial balance report").strip()[:100]
+        add = body.get("mode") == "add"
+        lock = store._lock
+        with lock:
+            if add:
+                active = store.ensure_seeded(demo_data)
+                rec = store.get(active)
+                if body.get("dataset_id") and body["dataset_id"] != active:
+                    raise HTTPException(status_code=409, detail="The active dataset was changed since you opened this page. Reload and try again.")
+                _check_unchanged(rec, body.get("expected_updated_at"))
+                if not rec["data"].get("tb_periods"):
+                    raise ValueError("The active dataset was not built from trial balances, so months cannot be added to it. Build a new dataset instead.")
+                data = rec["data"]
+            else:
+                data = None
+            for label, accs in built:
+                adjusted = adjustments.apply(accs, adjs, label)
+                stm = tb_mapping.build_statements(adjusted, mapping, gross=body.get("presentation", "gross") == "gross")
+                if not stm["pl"]:
+                    raise ValueError(f"{label}: no income or expense ledger is mapped, so there is nothing to report. Place the ledgers first.")
+                t = adjustments.totals(adjusted)
+                data = tb_mapping.merge_period(data, label, stm, {"debit": t["debit"], "credit": t["credit"]}, title=title, basis=basis, fy_start=fy_start)
+                results.append({"period": label, "income": stm["income"], "expenses": stm["expenses"], "profit": stm["profit"], "unmapped": stm["unmapped"],
+                                "unmapped_accounts": stm["unmapped_accounts"], "balanced": abs(t["difference"]) <= Decimal("0.5"), "difference": t["difference"],
+                                "balance_sheet": stm["balance_sheet"]})
+            data["adjustments"] = adjustments.merge_into(data.get("adjustments"), adjs, set(labels))
+            data = _validated(data)
+            if add:
+                store.save(active, data, title=rec["title"])
+                ds_id, ds_title = active, rec["title"]
+            else:
+                rec = store.create(title, data)
+                store.activate(rec["id"])
+                ds_id, ds_title = rec["id"], rec["title"]
+        remembered = _mapping_store().remember(mapping) if body.get("remember", True) else 0
+    except HTTPException:
+        raise
+    except (ValueError, KeyError, TypeError, DatasetError) as exc:
+        raise _bad(exc) from None
+    return _json({"id": ds_id, "title": ds_title, "periods": results, "remembered": remembered, "adjustments": len(adjs)}, 201)
 
 
 @router.post("/api/insights/budget/apply-monthly")
