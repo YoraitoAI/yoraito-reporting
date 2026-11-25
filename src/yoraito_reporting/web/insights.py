@@ -507,14 +507,14 @@ def api_tb_sample(period: str = "Aug-26", user: dict = Depends(require("view")))
 
 
 @router.post("/api/insights/tb/parse")
-async def api_tb_parse(file: UploadFile = File(...), strip_rollups: str = Form("true"), user: dict = Depends(require("edit"))):
+async def api_tb_parse(file: UploadFile = File(...), strip_rollups: str = Form("true"), sheet: str = Form(""), user: dict = Depends(require("edit"))):
     """Read a trial balance file and propose where each ledger goes in the MIS. Nothing is saved."""
     raw = await file.read(MAX_UPLOAD + 1)
     if len(raw) > MAX_UPLOAD:
         raise HTTPException(status_code=413, detail=f"File too large (limit {MAX_UPLOAD // (1024 * 1024)} MB).")
     if raw[:2] == b"PK" or (file.filename or "").lower().endswith(".xlsx"):             # a Tally-style file with several months side by side?
         try:
-            multi = tally_tb.parse(raw, file.filename or "")
+            multi = tally_tb.parse(raw, file.filename or "", sheet=sheet or None)
         except trial_balance.TrialBalanceError:
             multi = None
         if multi and multi["periods"]:
@@ -610,7 +610,7 @@ def _multi_parse_response(multi: dict, filename: str) -> dict:
     out_ledgers = [{**pr, "debit": a["debit"], "credit": a["credit"], "path": a["path"]} for a, pr in zip(ledgers, proposals)]
     periods = [{"period": p["period"], "debit": p["debit"], "credit": p["credit"], "difference": p["debit"] - p["credit"], "balanced": p["balanced"], "count": len(p["accounts"]),
                 "accounts": [{"name": a["name"], "code": a["code"], "group": a["group"], "debit": a["debit"], "credit": a["credit"]} for a in p["accounts"]]} for p in multi["periods"]]
-    return {"multi": True, "filename": filename, "sheet": multi["sheet"], "warnings": multi["warnings"], "skipped": multi["skipped"], "layout": multi["layout"],
+    return {"multi": True, "filename": filename, "sheet": multi["sheet"], "sheets": multi["sheets"], "warnings": multi["warnings"], "skipped": multi["skipped"], "layout": multi["layout"],
             "periods": periods, "accounts": out_ledgers, "sections": list(tb_mapping.SECTIONS), "period_guess": multi["periods"][-1]["period"]}
 
 

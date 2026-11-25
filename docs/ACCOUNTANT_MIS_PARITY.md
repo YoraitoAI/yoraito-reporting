@@ -22,6 +22,29 @@ applies, and it produced one statement per month rather than the month-by-month 
 | Partners' contribution (equity) | equal |
 | Months where the raw trial balance balances | 4 of 5; the fifth is out by the accountant's own manual plug to retained earnings (record it as an **adjusting entry**) |
 
+## Update: reading the accountant's Mapped TB sheet
+
+The accountant's **Mapped TB** sheet is his cleaned trial balance: every P&L row is already at his reporting-line level, and a Codes
+column carries his own mapping (a GL code, or the reporting line a balance-sheet ledger belongs to, such as "GST Input tax credit").
+The platform now reads it directly: when a workbook has several trial-balance sheets it chooses the one with a Codes column and offers a
+picker; a text code becomes the reporting line of that ledger (a GL number does not); ledgers named like retained earnings or profit
+appropriation are always equity; and a **Net** choice made once (a tax provision netted against advance tax) is remembered, so the next
+month's raw trial balance reuses it.
+
+Measured on the accountant's workbook, default settings plus three Net choices, no adjusting entry needed:
+
+| | Result against his Summary sheets (5 months) |
+|---|---|
+| Months that balance as read | 5 of 5 |
+| Ledgers placed with no human input | 176 of 176 (27 by his codes, 145 by group path, 4 by name) |
+| Total income | equal in all 5 months |
+| Profit after tax | equal in all 5 months |
+| Partners' equity | equal (within 1 rupee of rounding) |
+| Total assets | equal in 3 months; April and July differ by 3,757 and 416 (small TDS debit balances: tick **Net** on those ledgers) |
+
+Not reproduced: his partners' roll-forward lines (they depend on a typed "share of profits paid"), and the hard-coded plugs inside his
+Summary formulas.
+
 ## What a trial balance does and does not contain
 
 A trial balance is the ledger balances at the end of a month. Everything below comes from it, by code:

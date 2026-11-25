@@ -42,6 +42,8 @@ def _norm(text: str) -> str:
 
 # (pattern, section, group): evaluated in order on the ledger name; first match wins.
 NAME_RULES: list[tuple[re.Pattern, str, str]] = [(re.compile(p, _FLAG), s, g) for p, s, g in [
+    (r"interest on (fixed )?deposits?|interest (from|on) (bank|fd)|unreali[sz]ed gain|gain ?/ ?loss on|trusteeship|profit on sale", "income", "Other income"),
+    (r"brokerage|interest on tds|round(ing)? ?off|exchange (gain|loss)|unreali[sz]ed loss", "expense", "Admin"),
     (r"profit (and|&) loss|\bp ?& ?l\b (a/?c|account)|appropriation account", "equity", "Equity"),
     (r"accumulated|provision for (depreciation|doubtful|bad)|allowance for", "asset", "Fixed assets"),
     (r"payable|payables|accrued|accruals?|deferred (revenue|income)|unearned|advances? (from|received)|customer deposits?|provision for|output (gst|vat|tax)|sales tax|tax payable|\bwithholding\b", "liability", "Current liabilities"),
@@ -120,7 +122,16 @@ def _propose_core(account: dict, saved: dict[str, dict] | None = None) -> dict:
     base = {"name": name, "code": code, "tb_group": group}
     if saved and key in saved:
         s = saved[key]
-        return {**base, "section": s["section"], "group": s.get("group", ""), "line": s.get("line") or name, "method": "saved", "confidence": 1.0}
+        return {**base, "section": s["section"], "group": s.get("group", ""), "line": s.get("line") or name, "method": "saved", "confidence": 1.0, **({"net": True} if s.get("net") else {})}
+    if re.search(r"profit (and|&) loss|\bp ?& ?l\b (a/?c|account)|appropriation account|retained earnings", name, _FLAG):
+        return {**base, "section": "equity", "group": "Equity", "line": name, "method": "name-rule", "confidence": 0.85}          # wherever the file lists it, this is never an expense
+    code_text = str(code or "").strip()
+    if code_text and not re.fullmatch(r"[\d\s.]+[A-Za-z]?", code_text) and code_text.upper() not in ("IT", "DT"):
+        # a text code is the accountant's own MIS line for this ledger ("GST Input tax credit", "Statutory dues payable")
+        base_p = _by_path(account.get("path") or [], name)
+        sec_p = base_p["section"] if base_p else next((s2 for pat, s2, g2 in NAME_RULES if pat.search(name)), None)
+        if sec_p:
+            return {**base, "section": sec_p, "group": (base_p or {}).get("group") or next((g2 for pat, s2, g2 in NAME_RULES if s2 == sec_p and pat.search(name)), ""), "line": code_text, "method": "accountant-code", "confidence": 0.95}
     placed = _by_path(account.get("path") or [], name)
     if placed:
         return {**base, **placed, "method": "tally-group", "confidence": 0.9}
@@ -339,7 +350,7 @@ class MappingStore:
             return {}
 
     def remember(self, mapping: dict[str, dict]) -> int:
-        clean = {_norm(n): {"section": m["section"], "group": m.get("group", ""), "line": m.get("line") or n}
+        clean = {_norm(n): {"section": m["section"], "group": m.get("group", ""), "line": m.get("line") or n, **({"net": True} if m.get("net") else {})}
                  for n, m in mapping.items() if m.get("section") in SECTIONS}
         if not clean:
             return 0

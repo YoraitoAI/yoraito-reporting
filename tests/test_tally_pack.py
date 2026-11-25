@@ -52,15 +52,18 @@ def _walk(children, month):
     return dr, cr
 
 
-def tally_workbook(months=("1-Apr-26 to 30-Apr-26", "1-May-26 to 31-May-26"), stale_group=None, relabel_second=None, balance_gap=0):
+def tally_workbook(months=("1-Apr-26 to 30-Apr-26", "1-May-26 to 31-May-26"), stale_group=None, relabel_second=None, balance_gap=0, codes=None, sheet="System TB", misplaced=None):
     """A workbook shaped like a Tally export. ``stale_group`` names a group whose May total is left wrong (a hand edit)."""
     wb = Workbook()
     ws = wb.active
-    ws.title = "System TB"
+    ws.title = sheet
+    off = 1 if codes is not None else 0                                              # a Codes column in front, as in an accountant's mapped sheet
     ws["A1"], ws["A3"] = "ACME LLP", "Trial Balance"
-    ws["A5"] = "Particulars"
+    ws.cell(row=5, column=1 + off, value="Particulars")
+    if off:
+        ws["A5"] = "Codes"
     for i, label in enumerate(months):
-        c = 2 + 2 * i
+        c = 2 + off + 2 * i
         ws.cell(row=5, column=c, value=relabel_second if (relabel_second and i == 1) else label)
         ws.merge_cells(start_row=5, start_column=c, end_row=5, end_column=c + 1)
         ws.cell(row=6, column=c, value="Closing Balance")
@@ -71,14 +74,16 @@ def tally_workbook(months=("1-Apr-26 to 30-Apr-26", "1-May-26 to 31-May-26"), st
 
     def put(name, amounts, bold=False):
         nonlocal row
-        cell = ws.cell(row=row, column=1, value=name)
+        if off and name in (codes or {}):
+            ws.cell(row=row, column=1, value=codes[name])
+        cell = ws.cell(row=row, column=1 + off, value=name)
         if bold:
             cell.font = Font(bold=True)
         for i, (d, c) in enumerate(amounts):
             if d:
-                ws.cell(row=row, column=2 + 2 * i, value=float(d))
+                ws.cell(row=row, column=2 + off + 2 * i, value=float(d))
             if c:
-                ws.cell(row=row, column=3 + 2 * i, value=float(c))
+                ws.cell(row=row, column=3 + off + 2 * i, value=float(c))
         row += 1
 
     def emit(children, top):
@@ -93,6 +98,8 @@ def tally_workbook(months=("1-Apr-26 to 30-Apr-26", "1-May-26 to 31-May-26"), st
                 put(name, body)
 
     emit(TREE, True)
+    if misplaced:                                                                  # e.g. a profit appropriation ledger listed inside the expenses block
+        pass
     totals = [_walk(TREE, m) for m in range(len(months))]
     put("Grand Total", totals, bold=True)
     if balance_gap:                                                              # a ledger edited by hand in the last month: credits now exceed debits by the gap
@@ -384,3 +391,59 @@ def test_a_dataset_without_months_cannot_be_exported_as_a_pack():
 
 def test_the_pack_endpoint_needs_a_dataset_and_a_sign_in(team):
     assert team["viewer"].post("/api/insights/report/mis-pack", json={"dataset_id": "nope"}).status_code == 404
+
+
+# -- the accountant's own Codes column and the choice of sheet -------------------------------------------------------
+
+def test_a_codes_column_is_read_and_a_text_code_becomes_the_reporting_line_while_a_gl_number_does_not():
+    r = tally_tb.parse(tally_workbook(codes={"HDFC Bank_x000D_" + chr(10): "Bank balances", "Petty cash": "Bank balances", "Basic Salary": "10000", "Rent": "40025"}, sheet="Mapped TB"), "x.xlsx")
+    by = {a["name"]: a for a in r["periods"][0]["accounts"]}
+    assert by["HDFC Bank"]["code"] == "Bank balances" and by["Basic Salary"]["code"] == "10000" and by["Sundry Debtors"]["code"] == ""
+    props = {p["name"]: p for p in tm.propose(r["periods"][0]["accounts"])}
+    assert props["HDFC Bank"]["line"] == "Bank balances" and props["HDFC Bank"]["method"] == "accountant-code" and props["HDFC Bank"]["section"] == "asset"
+    assert props["Petty cash"]["line"] == "Bank balances"                                 # two ledgers, one reporting line: they are added together
+    assert props["Basic Salary"]["method"] != "accountant-code" and props["Basic Salary"]["line"] == "10000-Employee Cost"        # a GL number is not a reporting line
+    st = tm.build_statements(r["periods"][0]["accounts"], {p["name"]: {"section": p["section"], "group": p["group"], "line": p["line"]} for p in props.values()})
+    assert next(x for x in st["bs_lines"] if x["line"] == "Bank balances")["amount"] == D("3050.00")
+
+
+def test_a_workbook_with_two_trial_balance_sheets_reads_the_one_with_codes_unless_told_otherwise():
+    wb_codes = load_workbook(io.BytesIO(tally_workbook(codes={"Rent": "40025"}, sheet="Mapped TB")))
+    plain = load_workbook(io.BytesIO(tally_workbook(sheet="System TB")))
+    ws = wb_codes.create_sheet("System TB")
+    for row in plain["System TB"].iter_rows():
+        for c in row:
+            if c.value is not None:
+                ws.cell(row=c.row, column=c.column, value=c.value)
+    buf = io.BytesIO()
+    wb_codes.save(buf)
+    both = buf.getvalue()
+    r = tally_tb.parse(both, "x.xlsx")
+    assert r["sheet"] == "Mapped TB" and set(r["sheets"]) == {"Mapped TB", "System TB"}
+    assert tally_tb.parse(both, "x.xlsx", sheet="System TB")["sheet"] == "System TB"
+    with pytest.raises(TrialBalanceError, match="no sheet called"):
+        tally_tb.parse(both, "x.xlsx", sheet="Nope")
+
+
+def test_a_ledger_named_like_retained_earnings_is_equity_wherever_the_file_lists_it():
+    accs = [{"name": "Profit and Loss Appropriation Account", "code": "Balance at the beginning", "group": "Expenses (Indirect) (Indirect Expenses)", "path": ["Expenses (Indirect) (Indirect Expenses)"], "debit": D(9), "credit": D(0)},
+            {"name": "Profit & Loss A/c", "code": "", "group": "", "path": [], "debit": D(0), "credit": D(500)}]
+    got = {p["name"]: p for p in tm.propose(accs)}
+    assert got["Profit and Loss Appropriation Account"]["section"] == "equity" and got["Profit & Loss A/c"]["section"] == "equity"
+
+
+def test_the_net_switch_is_remembered_so_next_months_upload_keeps_it(tmp_path):
+    store = tm.MappingStore(tmp_path)
+    store.remember({"Provision for Income Tax": {"section": "asset", "group": "Advance tax", "line": "Provision for Income Tax", "net": True}, "Rent": {"section": "expense", "group": "Premises", "line": "Rent"}})
+    saved = store.get()
+    first = tm.propose_one({"name": "Provision for Income Tax", "code": "", "group": "", "debit": D(0), "credit": D(5)}, saved)
+    assert first["method"] == "saved" and first["net"] is True and first["section"] == "asset"
+    assert "net" not in tm.propose_one({"name": "Rent", "code": "", "group": "", "debit": D(1), "credit": D(0)}, saved)
+
+
+def test_uploading_a_chosen_sheet_over_http(team):
+    c = team["preparer"]
+    r = c.post("/api/insights/tb/parse", files={"file": ("tb.xlsx", io.BytesIO(tally_workbook(codes={"Rent": "40025"}, sheet="Mapped TB")), "application/octet-stream")}, data={"sheet": "Mapped TB"})
+    assert r.status_code == 200 and r.json()["sheet"] == "Mapped TB" and r.json()["sheets"] == ["Mapped TB"]
+    bad = c.post("/api/insights/tb/parse", files={"file": ("tb.xlsx", io.BytesIO(tally_workbook()), "application/octet-stream")}, data={"sheet": "Nope"})
+    assert bad.status_code in (200, 422) and (bad.status_code == 422 or not bad.json().get("multi"))

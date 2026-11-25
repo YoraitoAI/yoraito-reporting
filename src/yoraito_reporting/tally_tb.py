@@ -30,6 +30,7 @@ MAX_HEADER_ROWS = 30
 TOLERANCE = Decimal("0.01")
 _DEBIT, _CREDIT = {"debit", "dr", "dr."}, {"credit", "cr", "cr."}
 _NAME_HEADERS = {"particulars", "ledger", "ledger name", "account", "account name", "name", "description", "head"}
+_CODE_HEADERS = {"codes", "code", "gl code", "ledger code", "mis code", "mapping", "mis line"}
 _DATE = r"(\d{1,2})[\s\-/.]([A-Za-z]{3,9})[\s\-/.,]*(\d{2,4})"
 _RANGE = re.compile(_DATE + r"\s*(?:to|-|–|—)\s*" + _DATE, re.IGNORECASE)
 _MONTH_YEAR = re.compile(r"([A-Za-z]{3,9})[\s\-/.,']*(\d{4}|\d{2})\b")
@@ -103,6 +104,14 @@ def detect(grid: list[list]) -> dict | None:
                 break
         if name_col is None:
             name_col = 0
+        code_col = None                                                       # the accountant's own column: a GL code or the MIS line a ledger belongs to
+        for r in range(max(0, i - 8), i + 1):
+            for j, c in enumerate(grid[r]):
+                if j != name_col and str(c or "").strip().lower() in _CODE_HEADERS:
+                    code_col = j
+                    break
+            if code_col is not None:
+                break
         blocks = []
         for j in pairs:
             above = [str(grid[r][j]).strip() for r in range(max(0, i - 8), i) if j < len(grid[r]) and grid[r][j] not in (None, "")]
@@ -112,7 +121,7 @@ def detect(grid: list[list]) -> dict | None:
             joined = " ".join(above).lower()
             blocks.append({"debit_col": j, "credit_col": j + 1, "period": period, "kind": "closing" if "closing" in joined else "opening" if "opening" in joined else "movement" if re.search(r"transaction|movement|during", joined) else "plain"})
         if any(b["period"] for b in blocks) and (len(blocks) > 1 or blocks[0]["period"]):
-            return {"header_row": i + 1, "name_col": name_col, "blocks": blocks}
+            return {"header_row": i + 1, "name_col": name_col, "code_col": code_col, "blocks": blocks}
     return None
 
 
@@ -186,14 +195,17 @@ def _hierarchy(rows: list[dict], n_periods: int) -> tuple[dict[int, int], dict[i
                 continue
             need = max(1, -(-int(MATCH_SHARE * 100) * len(periods) // 100))
             acc_dr, acc_cr = [Decimal(0)] * n_periods, [Decimal(0)] * n_periods
+            filled = [0] * n_periods                                                                   # how many of the rows so far have a balance, per month
             for k in range(1, len(live) - pos):
                 j = live[pos + k]
                 acc_dr = [a + b for a, b in zip(acc_dr, rows[j]["dr"])]
                 acc_cr = [a + b for a, b in zip(acc_cr, rows[j]["cr"])]
+                filled = [f + (1 if (rows[j]["dr"][p] or rows[j]["cr"][p]) else 0) for p, f in enumerate(filled)]
                 ok = [p for p in periods if abs(acc_dr[p] - rows[i]["dr"][p]) <= TOLERANCE and abs(acc_cr[p] - rows[i]["cr"][p]) <= TOLERANCE]
-                steady = len(ok) >= need and (len(ok) >= 2 or len(periods) == 1) and (k >= 2 or len(ok) == len(periods))    # one child: must hold in every month
-                strong = len(ok) >= 1 and k >= 3                                                                          # three or more ledgers adding up exactly is not a coincidence
-                if steady or strong:
+                steady = len(ok) >= need and (len(ok) >= 2 or len(periods) == 1) and (k >= 2 or (len(ok) == len(periods) and (len(periods) >= 2 or n_periods == 1)))    # one child: must hold in every month, and in at least two (a ledger equal to its neighbour in one month is not a group)
+                strong = any(filled[p] >= 3 for p in ok)                                                                  # three or more ledgers with a balance adding up exactly is not a coincidence
+                sibling = k == 1 and bool(re.match(r"\d{4,6}", rows[i]["name"])) and bool(re.match(r"\d{4,6}", rows[j]["name"]))      # two ledgers that both start with a GL code are neighbours, not parent and child
+                if (steady and not sibling) or strong:
                     if best is None or k < best[0]:
                         best = (k, i, live[pos + k], [(p, max(abs(acc_dr[p] - rows[i]["dr"][p]), abs(acc_cr[p] - rows[i]["cr"][p]))) for p in periods if p not in ok])
                     break
@@ -330,7 +342,7 @@ def _score(name: str, grid: list[list]) -> tuple | None:
     if not found:
         return None
     periods = {b["period"] for b in found["blocks"] if b["period"]}
-    return (len(found["blocks"]), 0 if re.search(r"mapped|summary", name, re.I) else 1, 1 if re.search(r"system|raw|tally|source", name, re.I) else 0, len(periods))
+    return (len(found["blocks"]), 1 if found.get("code_col") is not None else 0, 1 if re.search(r"mapped", name, re.I) else 0, len(periods))
 
 
 def parse(content: bytes, filename: str = "", sheet: str | None = None) -> dict:
@@ -344,6 +356,7 @@ def parse(content: bytes, filename: str = "", sheet: str | None = None) -> dict:
         if not sheets:
             raise TrialBalanceError(f"There is no sheet called '{sheet}' that could be a trial balance.")
     scored = [(sc, name, grid) for name, grid in sheets if (sc := _score(name, grid))]
+    all_names = [n for _, n, _ in scored]
     if not scored:
         raise TrialBalanceError("This does not look like a multi-month Tally trial balance (no months with Debit/Credit columns).")
     _, sheet_name, grid = max(scored, key=lambda t: t[0])
@@ -363,7 +376,10 @@ def parse(content: bytes, filename: str = "", sheet: str | None = None) -> dict:
             cr = [_dec(row[b["credit_col"]] if b["credit_col"] < len(row) else None) for b in blocks]
         except ValueError as exc:
             raise TrialBalanceError(f"Row {r} ({name}): {exc}") from None
-        rows.append({"row": r, "name": name, "dr": dr, "cr": cr})
+        cc = found.get("code_col")
+        raw_code = row[cc] if cc is not None and cc < len(row) else None
+        code = clean_name(int(raw_code) if isinstance(raw_code, float) and raw_code == int(raw_code) else raw_code)
+        rows.append({"row": r, "name": name, "code": code, "dr": dr, "cr": cr})
     if not rows:
         raise TrialBalanceError("The table was found but it has no accounts.")
     spans, off = _hierarchy(rows, n)
@@ -395,7 +411,7 @@ def parse(content: bytes, filename: str = "", sheet: str | None = None) -> dict:
         for rec in order:
             dr, cr = rec["dr"][p], rec["cr"][p]
             if dr or cr:
-                accounts.append({"name": rec["name"], "code": "", "group": " > ".join(rec["path"]), "path": rec["path"], "debit": q2(dr), "credit": q2(cr)})
+                accounts.append({"name": rec["name"], "code": rec.get("code", ""), "group": " > ".join(rec["path"]), "path": rec["path"], "debit": q2(dr), "credit": q2(cr)})
         debit, credit = sum((a["debit"] for a in accounts), Decimal(0)), sum((a["credit"] for a in accounts), Decimal(0))
         periods.append({"period": b["period"], "accounts": accounts, "debit": q2(debit), "credit": q2(credit), "balanced": abs(debit - credit) <= Decimal("0.5")})
     stale = [f"{rows[i]['name']} in {periods[p]['period']} (by {q2(d):,.2f})" for i, bad in off.items() for p, d in bad]
@@ -404,5 +420,5 @@ def parse(content: bytes, filename: str = "", sheet: str | None = None) -> dict:
     for p in periods:
         if not p["balanced"]:
             warnings.append(f"{p['period']} does not balance: debit {p['debit']:,.2f} against credit {p['credit']:,.2f}. The group structure may have been read wrongly for that month.")
-    return {"sheet": sheet_name, "periods": periods, "groups": groups, "skipped": skipped, "warnings": warnings,
+    return {"sheet": sheet_name, "sheets": all_names, "periods": periods, "groups": groups, "skipped": skipped, "warnings": warnings,
             "layout": {"header_row": found["header_row"], "name_col": found["name_col"], "blocks": [{k: b[k] for k in ("period", "kind", "debit_col", "credit_col")} for b in blocks]}, "ledgers": len(order)}

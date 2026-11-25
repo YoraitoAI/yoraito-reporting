@@ -901,8 +901,8 @@ function tbPane() {
   const needsReview = a => !st.mapping[a.name].section || (!st.touched.has(a.name) && a.confidence < 0.8);
   const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-  async function upload(file, keep) {
-    const fd = new FormData(); fd.append('file', file); fd.append('strip_rollups', st.strip ? 'true' : 'false'); st.file = file;
+  async function upload(file, keep, sheet) {
+    const fd = new FormData(); fd.append('file', file); fd.append('strip_rollups', st.strip ? 'true' : 'false'); if (sheet) fd.append('sheet', sheet); st.file = file;
     host.replaceChildren(loadingBox('Reading ' + file.name + '…'));
     try { begin(await api('/api/insights/tb/parse', {method: 'POST', form: fd}), keep); } catch (e) { start(); host.prepend(errorBox(e.message)); }
   }
@@ -914,7 +914,7 @@ function tbPane() {
     const was = {period: st.period, mode: st.mode, title: st.title, basis: st.basis};
     st.parsed = p; st.mapping = {}; st.rows = []; st.touched = new Set();
     for (const a of p.accounts) {                                                       // one row per ledger name (repeated names are placed together)
-      if (!st.mapping[a.name]) { st.mapping[a.name] = {section: a.section || '', group: a.group || '', line: a.line}; st.rows.push({...a, debit: Number(a.debit), credit: Number(a.credit)}); }
+      if (!st.mapping[a.name]) { st.mapping[a.name] = {section: a.section || '', group: a.group || '', line: a.line, ...(a.net ? {net: true} : {})}; st.rows.push({...a, debit: Number(a.debit), credit: Number(a.credit)}); }
       else { const r = st.rows.find(x => x.name === a.name); r.debit += Number(a.debit); r.credit += Number(a.credit); }
     }
     st.period = p.period_guess || ''; st.mode = canAdd ? 'add' : 'new'; st.title = canAdd || S.data.tb_periods ? S.ws.title : (S.data.client_name && !S.ws.demo ? S.data.client_name : 'My company');
@@ -997,6 +997,8 @@ function tbPane() {
       return [
         el('div', {class: 'banner ok'}, el('b', {}, 'Tally trial balance with ' + p.periods.length + ' months '), `(${p.periods[0].period} to ${p.periods[p.periods.length - 1].period}) · sheet “${p.sheet}” · ${p.accounts.length} ledgers. All the months you tick are built in one step.`),
         ...p.warnings.map(w => el('div', {class: 'banner warn'}, w)),
+        (p.sheets || []).length > 1 ? el('label', {class: 'f', style: 'margin:0 0 10px;display:block;max-width:420px'}, 'Sheet to read ', el('select', {'aria-label': 'Sheet of the workbook to read', onchange: e => upload(st.file, false, e.target.value)},
+          p.sheets.map(n => el('option', {value: n, selected: n === p.sheet}, n))), el('span', {class: 'hint', style: 'display:block'}, 'A sheet with a Codes column (the accountant’s own mapping) is chosen first. Your ledger choices are reset when you change sheet.')) : null,
         el('div', {class: 'row', style: 'margin:6px 0 14px;align-items:flex-end'}, el('label', {class: 'f grow'}, canAdd && st.mode === 'new' || !canAdd ? 'Report name' : 'Report',
           el('input', {type: 'text', value: st.title, maxlength: 100, disabled: st.mode === 'add', 'aria-label': 'Report name', oninput: e => { st.title = e.target.value; }})),
           canAdd ? el('div', {class: 'row'}, el('label', {class: 'inline'}, el('input', {type: 'radio', name: 'tbmode', checked: st.mode === 'add', onchange: () => { st.mode = 'add'; st.title = S.ws.title; drawAll(); }}), `Add to “${S.ws.title}”`),
