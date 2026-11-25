@@ -28,6 +28,14 @@ from yoraito_reporting.web.insights import router as insights_router  # noqa: E4
 app.include_router(insights_router)
 
 
+@app.get("/insights", response_class=HTMLResponse)
+def insights_page():
+    p = static_dir / "insights.html"
+    if p.exists():
+        return HTMLResponse(content=p.read_text(encoding="utf-8"))
+    raise HTTPException(status_code=404, detail="insights page not found")
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
     index_path = static_dir / "index.html"
