@@ -232,6 +232,34 @@ def lineage_chain(body: dict):
     return JSONResponse(content=drill_down_chain(store, tenant_id, kpi_id, period))
 
 
+@app.get("/api/content_library")
+def content_library():
+    from yoraito_reporting.content_library import list_content
+    return JSONResponse(content=list_content())
+
+
+@app.get("/api/content_library/count")
+def content_library_count():
+    from yoraito_reporting.content_library import content_count
+    return {"count": content_count()}
+
+
+@app.get("/api/consolidation/groups")
+def consolidation_groups():
+    from yoraito_core.storage import SnapshotStore
+    from yoraito_reporting.paths import snapshot_root
+    from yoraito_reporting.consolidation_service import list_groups
+    store = SnapshotStore(snapshot_root())
+    return JSONResponse(content=list_groups(store))
+
+
+@app.get("/api/consolidation/chart")
+def consolidation_chart():
+    from yoraito_reporting.consolidation_service import standard_chart
+    chart = standard_chart()
+    return JSONResponse(content=chart if isinstance(chart, dict) else {"chart": str(chart)})
+
+
 @app.get("/api/dashboard")
 def dashboard(values: dict | None = None):
     from yoraito_reporting.dashboard import dashboard_data

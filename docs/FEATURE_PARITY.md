@@ -7,9 +7,9 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 | Fathom Feature | yoraito-reporting | Notes |
 |---|---|---|
 | KPI Analysis (track metrics) | ⚠️ | 19 default KPIs (not 50+); custom KPIs via formula builder ✅ |
-| Profitability Analysis | ⚠️ | KPIs cover gross/net margin; no dedicated profitability module |
-| Cash Flow Analysis | ❌ | Not built |
-| Growth Analysis | ✅ | MoM/QoQ/YoY in trend.py |
+| Profitability Analysis | ✅ | profitability.py |
+| Cash Flow Analysis | ✅ | cash_flow_analysis.py |
+| Growth Analysis | ✅ | trend.py |
 | Trend Analysis (chart over time, comparatives) | ✅ | trend.py + moving averages + anomaly detection |
 | Goalseek (scenario analysis) | ❌ | Not built |
 | Divisional Analysis (classes/locations/departments) | ❌ | Not built |
