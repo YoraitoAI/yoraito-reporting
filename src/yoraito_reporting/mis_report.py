@@ -11,6 +11,7 @@ Written with ``openpyxl`` directly so it has no dependency on ``yoraito_core``.
 from __future__ import annotations
 
 import io
+import re
 from typing import Any
 
 from openpyxl import Workbook
@@ -211,6 +212,19 @@ def _checks_sheet(wb: Workbook, checks: dict) -> None:
     _widths(ws, {1: 46, 2: 10, 3: 12, 4: 90})
 
 
+# the only formulas this module writes; any other cell that begins with "=" came from someone's data and must stay text
+_OWN_FORMULA = re.compile(r'^=(-?D\d+|[BC]\d+-[BC]\d+|SUM\([BC]\d+:[BC]\d+\)|IF\(B\d+=0,"",D\d+/ABS\(B\d+\)\))$')
+
+
+def _neutralise_formulas(wb: Workbook) -> None:
+    """A ledger, line or client named ``=HYPERLINK(...)`` would otherwise run when the reviewer opens the workbook."""
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                if cell.data_type == "f" and isinstance(cell.value, str) and not _OWN_FORMULA.match(cell.value):
+                    cell.data_type = "s"
+
+
 def build_mis_report(title: str, bva: dict, *, period: str = "", currency: str = "", narrative_text: str | None = None,
                      ratios: list[dict] | None = None, groups: list[dict] | None = None, fx: dict | None = None,
                      checks: dict | None = None) -> bytes:
@@ -226,6 +240,7 @@ def build_mis_report(title: str, bva: dict, *, period: str = "", currency: str =
         _fx_sheet(wb, fx)
     if checks and checks.get("has_data"):
         _checks_sheet(wb, checks)
+    _neutralise_formulas(wb)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

@@ -1,41 +1,142 @@
-"""HTTP API and page for budget analysis, reliability checks, MIS export and review/sign-off.
+"""HTTP API and single-page app for budget analysis, reliability checks, MIS export, review/sign-off and user management.
 
-Kept in its own router (mounted by ``web/app.py``) so it carries no dependency on ``yoraito_core`` and can be tested alone.
+Mounted by ``web/app.py`` (page at ``/insights``) and kept in its own router so it has no dependency on ``yoraito_core``.
+
+Security model (modelled on reedai's login):
+
+* every ``/api/insights`` and user-management endpoint needs a session, sent as an ``HttpOnly`` ``SameSite=Lax`` cookie that
+  holds only a random token (the role is looked up server-side on each request, so changes and revocation take effect at once);
+* role-based permissions (see ``auth.py``): viewers read, preparers edit data and submit, approvers decide, admins manage users;
+* state-changing requests are refused when a browser ``Origin`` header names a different host (cross-site request forgery);
+* repeated failed sign-ins lock that user/client pair out for five minutes;
+* the person acting on a review is always the signed-in user, never a typed name.
+
 Every number is computed by deterministic ``Decimal`` code; amounts leave this API as strings so no precision is lost.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
+import threading
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from yoraito_reporting import analysis, budget, checks, executive_summary, mis_report, revenue_fx
+from yoraito_reporting import analysis, auth, budget, cashflow, checks, executive_summary, mis_report, revenue_fx, tb_mapping, trial_balance
+from yoraito_reporting.datasets import DatasetError, DatasetStore
 from yoraito_reporting.events import EventLog
 from yoraito_reporting.review import ReviewError, ReviewStore, data_hash
 
 router = APIRouter()
-_static = Path(__file__).parent / "static"
+_static = Path(__file__).parent / "static" / "insights"
 _RID = re.compile(r"^[\w.:\-]{1,128}$")
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+COOKIE = "yoraito_session"
 MAX_UPLOAD = 20 * 1024 * 1024
+_SAFE = ("GET", "HEAD", "OPTIONS")
 
 
-def _json(obj: Any) -> JSONResponse:
-    return JSONResponse(content=json.loads(json.dumps(obj, default=str)))
+# -- plumbing -----------------------------------------------------------------------------------------------------
+
+def data_folder() -> Path:
+    """Where accounts, datasets and the review log live (``YORAITO_REPORTING_HOME`` or the app's data folder)."""
+    env = os.environ.get("YORAITO_REPORTING_HOME")
+    if env:
+        root = Path(env)
+    else:
+        try:
+            from yoraito_reporting.paths import data_root
+            root = data_root()
+        except Exception:                      # yoraito_core not installed: fall back to a folder in the user's home
+            root = Path.home() / ".yoraito" / "reporting"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _auth() -> auth.Auth:
+    return auth.get_auth(data_folder())
+
+
+_singletons: dict[tuple, Any] = {}
+_singletons_lock = threading.Lock()
+
+
+def _shared(kind: str, factory):
+    """One store object per kind and data folder for the whole process. Their locks only protect anything if every request uses
+    the SAME object: a new store per request would give each request its own lock and let two writers collide."""
+    key = (kind, str(data_folder().resolve()))
+    with _singletons_lock:
+        if key not in _singletons:
+            _singletons[key] = factory()
+        return _singletons[key]
+
+
+def _datasets() -> DatasetStore:
+    return _shared("datasets", lambda: DatasetStore(data_folder()))
+
+
+def _mapping_store() -> tb_mapping.MappingStore:
+    return _shared("mapping", lambda: tb_mapping.MappingStore(data_folder()))
+
+
+def _review_store() -> ReviewStore:
+    return _shared("review", lambda: ReviewStore(EventLog(data_folder() / "reviews.jsonl")))
+
+
+def _check_unchanged(rec: dict, expected: str | None) -> None:
+    """Optimistic concurrency: refuse to write over a dataset that changed since this person opened it."""
+    if expected and rec.get("updated_at") != expected:
+        raise HTTPException(status_code=409, detail="This dataset was changed by someone else since you opened it. Reload the page and try again.")
+
+
+def _json(obj: Any, status: int = 200) -> JSONResponse:
+    return JSONResponse(content=json.loads(json.dumps(obj, default=str)), status_code=status)
 
 
 def _bad(exc: Exception, code: int = 422) -> HTTPException:
     return HTTPException(status_code=code, detail=str(exc))
 
 
-# -- demo data ---------------------------------------------------------------------------------------------------
+def _check_origin(request: Request) -> None:
+    """Refuse a state-changing request that a page on another site made with the user's cookie."""
+    origin = request.headers.get("origin")
+    if origin and urlparse(origin).netloc != request.headers.get("host"):
+        raise HTTPException(status_code=403, detail="Cross-site request refused.")
+
+
+def require(permission: str = "view"):
+    def dependency(request: Request) -> dict:
+        try:
+            user = _auth().sessions.resolve(request.cookies.get(COOKIE))
+        except auth.AuthError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from None
+        if not user:
+            raise HTTPException(status_code=401, detail="Sign in to continue.")
+        if request.method not in _SAFE:
+            _check_origin(request)
+        if not auth.can(user["role"], permission):
+            raise HTTPException(status_code=403, detail=f"Your role ({user['role']}) is not allowed to do this.")
+        return user
+    return dependency
+
+
+def _set_session(resp: Response, request: Request, token: str) -> None:
+    resp.set_cookie(COOKIE, token, max_age=auth.SESSION_TTL, httponly=True, samesite="lax", secure=request.url.scheme == "https", path="/")
+
+
+def _me(user: dict | None, configured: bool) -> dict:
+    return {"configured": configured, "authenticated": bool(user),
+            "user": {"username": user["username"], "role": user["role"], "permissions": auth.permissions_for(user["role"])} if user else None}
+
+
+# -- sample data --------------------------------------------------------------------------------------------------
 
 _MONTHS = ["Jun-26", "Jul-26", "Aug-26"]
 
@@ -76,13 +177,109 @@ def demo_data(broken: bool = False) -> dict:
     }
 
 
-@router.get("/api/insights/demo")
-def api_demo(broken: bool = False):
-    """Sample report data. ``broken=true`` makes the trial balance unbalanced so the sign-off gate closes."""
-    return _json(demo_data(broken))
+# -- sign-in ------------------------------------------------------------------------------------------------------
+
+@router.get("/api/auth/me")
+def api_me(request: Request):
+    """Who is signed in, and whether any account exists at all (the login page needs both)."""
+    a = _auth()
+    try:
+        return _json(_me(a.sessions.resolve(request.cookies.get(COOKIE)), a.users.configured()))
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
-# -- analysis ----------------------------------------------------------------------------------------------------
+@router.post("/api/auth/login")
+def api_login(request: Request, body: dict):
+    _check_origin(request)
+    a = _auth()
+    username = str(body.get("username", "")).strip()
+    password = str(body.get("password", ""))
+    try:
+        configured = a.users.configured()
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    if not configured:
+        raise HTTPException(status_code=503, detail="No account is set up yet. Start the server with YORAITO_ADMIN_PASSWORD set, "
+                                                    "or run: python -m yoraito_reporting.auth create-user NAME --role admin")
+    key, ukey = f"{request.client.host if request.client else '?'}|{username.lower()}", username.lower()
+    wait = a.throttle.try_acquire(key) or a.user_throttle.try_acquire(ukey)     # count the attempt BEFORE the slow password check, atomically:
+    if wait:                                                                    # parallel guesses cannot all slip past a lockout updated afterwards
+        raise HTTPException(status_code=429, detail=f"Too many failed attempts. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
+    user = a.users.authenticate(username, password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Wrong username or password.")     # the same message whichever was wrong
+    a.throttle.clear(key)
+    a.user_throttle.clear(ukey)
+    resp = _json(_me(user, True))                         # the cookie must be set on the response we actually return
+    _set_session(resp, request, a.sessions.create(user["username"]))
+    return resp
+
+
+@router.post("/api/auth/logout")
+def api_logout(request: Request):
+    _check_origin(request)
+    _auth().sessions.revoke(request.cookies.get(COOKIE))
+    resp = _json({"ok": True})
+    resp.delete_cookie(COOKIE, path="/")
+    return resp
+
+
+@router.post("/api/auth/password")
+def api_change_password(request: Request, body: dict, user: dict = Depends(require("view"))):
+    a = _auth()
+    if not a.users.authenticate(user["username"], str(body.get("current", ""))):
+        raise HTTPException(status_code=400, detail="Your current password is not right.")
+    try:
+        a.users.update(user["username"], password=str(body.get("new", "")))
+    except auth.AuthError as exc:
+        raise _bad(exc, 400) from None
+    a.sessions.revoke_user(user["username"])                       # every other device is signed out; this one gets a fresh session
+    resp = _json({"ok": True})
+    _set_session(resp, request, a.sessions.create(user["username"]))
+    return resp
+
+
+@router.get("/api/auth/users")
+def api_users(user: dict = Depends(require("users"))):
+    return _json({"users": _auth().users.list(), "roles": auth.ROLES})
+
+
+@router.post("/api/auth/users")
+def api_create_user(body: dict, user: dict = Depends(require("users"))):
+    try:
+        return _json(_auth().users.create(body.get("username", ""), str(body.get("password", "")), body.get("role", "viewer")), 201)
+    except auth.AuthError as exc:
+        raise _bad(exc, 400) from None
+
+
+@router.patch("/api/auth/users/{username}")
+def api_update_user(username: str, body: dict, user: dict = Depends(require("users"))):
+    a = _auth()
+    if username.lower() == user["username"].lower() and (body.get("disabled") or body.get("role", "admin") != "admin"):
+        raise HTTPException(status_code=400, detail="You cannot disable or demote your own account.")
+    try:
+        res = a.users.update(username, role=body.get("role"), disabled=body.get("disabled"), password=body.get("password"))
+    except auth.AuthError as exc:
+        raise _bad(exc, 400) from None
+    if body.get("role") or body.get("disabled") or body.get("password"):
+        a.sessions.revoke_user(username)
+    return _json(res)
+
+
+@router.delete("/api/auth/users/{username}")
+def api_delete_user(username: str, user: dict = Depends(require("users"))):
+    if username.lower() == user["username"].lower():
+        raise HTTPException(status_code=400, detail="You cannot delete your own account.")
+    try:
+        _auth().users.delete(username)
+    except auth.AuthError as exc:
+        raise _bad(exc, 400) from None
+    _auth().sessions.revoke_user(username)
+    return {"ok": True}
+
+
+# -- analysis -----------------------------------------------------------------------------------------------------
 
 def run_analysis(data: dict) -> dict:
     """Everything derived from one report's data: budget vs actual, drivers, ratios, FX split, checks and the narrative."""
@@ -91,6 +288,8 @@ def run_analysis(data: dict) -> dict:
         raise ValueError("'lines' must be a non-empty list of {line, section, actual, budget}")
     months = data.get("months") or []
     picked = data.get("period_months") or []
+    if picked and not any(ln.get("months") for ln in lines):
+        picked = []                                           # a flat dataset has no months: a leftover period choice must not zero everything
     if picked:
         bad = [m for m in picked if months and m not in months]
         if bad:
@@ -115,10 +314,26 @@ def run_analysis(data: dict) -> dict:
                                     for ln in lines if ln.get("months")}
     check_input = dict(data)
     check_input["lines"] = use
+    tb_entry = (data.get("tb_periods") or {}).get((picked or months or [""])[-1])        # checks use the trial balance of the period on screen
+    if tb_entry:
+        check_input.update({k: tb_entry[k] for k in ("tb", "balance_sheet", "mapped", "unmapped", "unmapped_value") if k in tb_entry})
     if series and months:
         income_total = bva["income"]["actual"] or Decimal(0)
         check_input.update(series=series, months=months, spike_floor=data.get("spike_floor", income_total * Decimal("0.005")))
     out["mom"] = analysis.mom_deltas(series, months) if series and months else []
+    out["trend"] = analysis.monthly_trend(lines, months) if months else []
+    out["line_months"] = analysis.line_months(lines, months) if months else {}
+    cur_key, tbp = (picked or months or [""])[-1], data.get("tb_periods") or {}
+    cur = tbp.get(cur_key)
+    if cur and cur.get("bs_lines"):                           # balance sheet and indirect cash flow, from the trial balances of this and the previous month
+        earlier = [k for k in tbp if trial_balance.month_key(k) < trial_balance.month_key(cur_key)]
+        prev = tbp.get(max(earlier, key=trial_balance.month_key)) if earlier else None
+        out["balance_sheet"] = {"period": cur_key, "lines": cur["bs_lines"], "totals": cur["balance_sheet"], "basis": cur.get("basis", "month"),
+                                "previous_period": max(earlier, key=trial_balance.month_key) if earlier else None, "previous_lines": prev["bs_lines"] if prev and prev.get("bs_lines") else None}
+        if prev and prev.get("bs_lines"):
+            out["cash_flow"] = {"period": cur_key, "previous_period": out["balance_sheet"]["previous_period"],
+                                **cashflow.indirect_cash_flow(prev["bs_lines"], cur["bs_lines"], cur.get("period_profit", 0), cur.get("depreciation", 0),
+                                                              _tb_profit(prev), _tb_profit(cur))}
     out["checks"] = checks.run_battery(check_input)
     out["narrative"] = executive_summary.narrative(
         bva, picked or months, data.get("client_name", ""), data.get("symbol", ""), data.get("style", "standard"),
@@ -126,8 +341,20 @@ def run_analysis(data: dict) -> dict:
     return out
 
 
+def _tb_profit(entry: dict) -> Decimal:
+    """The profit a trial balance carried in its own income and expense accounts: its equity total less the equity ledgers."""
+    ledgers = sum((budget.to_decimal(x["amount"]) for x in entry.get("bs_lines", []) if x.get("section") == "equity"), Decimal(0))
+    return budget.to_decimal((entry.get("balance_sheet") or {}).get("equity", 0)) - ledgers
+
+
+@router.get("/api/insights/demo")
+def api_demo(broken: bool = False, user: dict = Depends(require("view"))):
+    """Sample report data. ``broken=true`` makes the trial balance unbalanced so the sign-off gate closes."""
+    return _json(demo_data(broken))
+
+
 @router.post("/api/insights/analyze")
-def api_analyze(body: dict):
+def api_analyze(body: dict, user: dict = Depends(require("view"))):
     try:
         return _json(run_analysis(body))
     except (ValueError, KeyError, TypeError) as exc:
@@ -135,7 +362,7 @@ def api_analyze(body: dict):
 
 
 @router.post("/api/insights/report/mis")
-def api_mis(body: dict):
+def api_mis(body: dict, user: dict = Depends(require("view"))):
     try:
         res = run_analysis(body)
         xlsx = mis_report.build_mis_report(body.get("title", "Management accounts"), res["bva"],
@@ -147,10 +374,81 @@ def api_mis(body: dict):
     return Response(content=xlsx, media_type=_XLSX, headers={"Content-Disposition": 'attachment; filename="mis-report.xlsx"'})
 
 
-# -- budget files ------------------------------------------------------------------------------------------------
+# -- saved datasets -----------------------------------------------------------------------------------------------
+
+def _validated(data: Any) -> dict:
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=422, detail="data must be an object")
+    try:
+        run_analysis(data)                               # refuse to save something the app cannot analyse
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _bad(exc) from None
+    return data
+
+
+@router.get("/api/insights/workspace")
+def api_workspace(user: dict = Depends(require("view"))):
+    """What the app needs on opening: who you are, the saved datasets, and the active one (seeding the sample the first time)."""
+    store = _datasets()
+    active = store.ensure_seeded(demo_data)
+    rec = store.get(active)
+    return _json({"user": _me(user, True)["user"], "datasets": store.list(), "active_id": active, "title": rec["title"],
+                  "demo": rec.get("demo", False), "updated_at": rec.get("updated_at"), "data": rec["data"]})
+
+
+@router.get("/api/insights/datasets/{dataset_id}")
+def api_dataset_get(dataset_id: str, user: dict = Depends(require("view"))):
+    try:
+        return _json(_datasets().get(dataset_id))
+    except DatasetError as exc:
+        raise _bad(exc, 404) from None
+
+
+@router.post("/api/insights/datasets")
+def api_dataset_create(body: dict, user: dict = Depends(require("edit"))):
+    data = _validated(body.get("data"))
+    title = str(body.get("title") or data.get("title") or "Untitled").strip()[:120]
+    rec = _datasets().create(title, data)
+    if body.get("activate", True):
+        _datasets().activate(rec["id"])
+    return _json({"id": rec["id"], "title": rec["title"]}, 201)
+
+
+@router.put("/api/insights/datasets/{dataset_id}")
+def api_dataset_save(dataset_id: str, body: dict, user: dict = Depends(require("edit"))):
+    data = _validated(body.get("data"))
+    store = _datasets()
+    try:
+        with store._lock:
+            _check_unchanged(store.get(dataset_id), body.get("expected_updated_at"))
+            rec = store.save(dataset_id, data, title=body.get("title"))
+    except DatasetError as exc:
+        raise _bad(exc, 404) from None
+    return _json({"id": rec["id"], "title": rec["title"]})
+
+
+@router.post("/api/insights/datasets/{dataset_id}/activate")
+def api_dataset_activate(dataset_id: str, user: dict = Depends(require("edit"))):
+    try:
+        _datasets().activate(dataset_id)
+    except DatasetError as exc:
+        raise _bad(exc, 404) from None
+    return {"ok": True}
+
+
+@router.delete("/api/insights/datasets/{dataset_id}")
+def api_dataset_delete(dataset_id: str, user: dict = Depends(require("edit"))):
+    try:
+        _datasets().delete(dataset_id)
+    except DatasetError as exc:
+        raise _bad(exc, 400) from None
+    return {"ok": True}
+
+
+# -- budget files -------------------------------------------------------------------------------------------------
 
 @router.post("/api/insights/budget/upload")
-async def api_budget_upload(file: UploadFile = File(...), actual_names: str = Form("[]")):
+async def api_budget_upload(file: UploadFile = File(...), actual_names: str = Form("[]"), user: dict = Depends(require("edit"))):
     """Read a budget workbook and propose which of your lines each budget row belongs to (nothing is saved)."""
     raw = await file.read(MAX_UPLOAD + 1)
     if len(raw) > MAX_UPLOAD:
@@ -172,7 +470,7 @@ async def api_budget_upload(file: UploadFile = File(...), actual_names: str = Fo
 
 
 @router.post("/api/insights/budget/apply")
-def api_budget_apply(body: dict):
+def api_budget_apply(body: dict, user: dict = Depends(require("edit"))):
     """Apply the matches a person confirmed: returns the lines with their ``budget`` filled in."""
     try:
         rows = [{"line": r["line"], "amounts": {m: budget.to_decimal(v) for m, v in r["amounts"].items()}} for r in body["rows"]]
@@ -182,20 +480,114 @@ def api_budget_apply(body: dict):
     return _json({"lines": lines})
 
 
-# -- review and sign-off -----------------------------------------------------------------------------------------
+# -- trial balance -> MIS -----------------------------------------------------------------------------------------
 
-def _review_store() -> ReviewStore:
-    home = os.environ.get("YORAITO_REPORTING_HOME")
-    if home:
-        root = Path(home)
-    else:
-        try:
-            from yoraito_reporting.paths import data_root
-            root = data_root()
-        except Exception:                      # yoraito_core not installed: fall back to a folder in the user's home
-            root = Path.home() / ".yoraito" / "reporting"
-    return ReviewStore(EventLog(root / "reviews.jsonl"))
+@router.get("/api/insights/tb/sample")
+def api_tb_sample(period: str = "Aug-26", user: dict = Depends(require("view"))):
+    """A balanced sample trial balance (also the template showing the layout) for one month, as CSV."""
+    p = trial_balance.normalize_month(period) or "Aug-26"
+    return Response(content=trial_balance.sample_trial_balance_csv(p), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="trial-balance-{p}.csv"'})
 
+
+@router.post("/api/insights/tb/parse")
+async def api_tb_parse(file: UploadFile = File(...), strip_rollups: str = Form("true"), user: dict = Depends(require("edit"))):
+    """Read a trial balance file and propose where each ledger goes in the MIS. Nothing is saved."""
+    raw = await file.read(MAX_UPLOAD + 1)
+    if len(raw) > MAX_UPLOAD:
+        raise HTTPException(status_code=413, detail=f"File too large (limit {MAX_UPLOAD // (1024 * 1024)} MB).")
+    try:
+        grid = trial_balance.read_grid(raw, file.filename or "")
+        res = trial_balance.parse_trial_balance(grid, strip_rollups=strip_rollups.lower() != "false")
+    except trial_balance.TrialBalanceError as exc:
+        raise _bad(exc) from None
+    proposals = tb_mapping.propose(res["accounts"], _mapping_store().get())
+    accounts = [{**p, "debit": a["debit"], "credit": a["credit"]} for a, p in zip(res["accounts"], proposals)]
+    lay, guess = res["layout"], trial_balance.guess_period(file.filename or "", grid)
+    hint = None
+    try:                                                    # does this look like year to date rather than one month? (only a hint)
+        store = _datasets()
+        active = store.active_id()
+        rec = store.get(active) if active else None
+        if rec and rec["data"].get("tb_periods") and guess:
+            stm = tb_mapping.build_statements(res["accounts"], {a["name"]: {"section": p["section"], "group": p["group"], "line": p["line"]} for a, p in zip(res["accounts"], proposals) if p["section"]})
+            hint = tb_mapping.looks_cumulative(stm["pl"], rec["data"], guess)
+    except (DatasetError, KeyError, ValueError):
+        hint = None
+    return _json({"filename": file.filename, "period_guess": guess, "totals": res["totals"], "warnings": res["warnings"], "skipped": res["skipped"], "removed_rollups": res["removed_rollups"],
+                  "layout": {"header_row": lay["header_row"], "headers": lay["headers"], "mode": lay["mode"], "notes": lay["notes"]}, "cumulative_hint": hint,
+                  "accounts": accounts, "sections": list(tb_mapping.SECTIONS)})
+
+
+@router.post("/api/insights/tb/build")
+def api_tb_build(body: dict, user: dict = Depends(require("edit"))):
+    """Build the MIS from a trial balance and the mapping a person confirmed; saves it as a dataset (new, or one more period of the active one).
+
+    ``basis`` says what the income and expense figures in the file cover: ``month`` (this month's movement) or ``ytd`` (the year so far:
+    converted to this month using ``fy_start``, the number of the month the financial year starts in).
+    """
+    try:
+        accounts = [{"name": str(a["name"]).strip(), "code": str(a.get("code", "")), "group": str(a.get("group", "")),
+                     "debit": budget.to_decimal(a.get("debit"), "debit"), "credit": budget.to_decimal(a.get("credit"), "credit")} for a in body["accounts"]]
+        if not accounts or any(not a["name"] for a in accounts):
+            raise ValueError("accounts must be a non-empty list with a name on every row")
+        mapping = body.get("mapping") or {}
+        bad = sorted({str(m.get("section")) for m in mapping.values() if m.get("section") not in (None, "") and m.get("section") not in tb_mapping.SECTIONS})
+        if bad:
+            raise ValueError(f"unknown section(s): {', '.join(bad)}. Use one of: {', '.join(tb_mapping.SECTIONS)}")
+        mapping = {n: m for n, m in mapping.items() if m.get("section")}
+        period = trial_balance.normalize_month(body.get("period"))
+        if not period:
+            raise ValueError(f"{body.get('period')!r} is not a month: use something like Aug-26 or 2026-08.")
+        basis, fy_start = body.get("basis", "month"), int(body.get("fy_start", 1))
+        stm = tb_mapping.build_statements(accounts, mapping)
+        if not stm["pl"]:
+            raise ValueError("No income or expense ledger is mapped, so there is nothing to report. Place the ledgers first.")
+        totals = {"debit": sum((a["debit"] for a in accounts), Decimal(0)), "credit": sum((a["credit"] for a in accounts), Decimal(0))}
+        store = _datasets()
+        title = str(body.get("title") or "Trial balance report").strip()[:100]
+        if body.get("mode") == "add":
+            with store._lock:                                # read, merge and write as one step
+                active = store.ensure_seeded(demo_data)
+                rec = store.get(active)
+                if body.get("dataset_id") and body["dataset_id"] != active:
+                    raise HTTPException(status_code=409, detail="The active dataset was changed since you opened this page. Reload and try again.")
+                _check_unchanged(rec, body.get("expected_updated_at"))
+                if not rec["data"].get("tb_periods"):
+                    raise ValueError("The active dataset was not built from trial balances, so a period cannot be added to it. Build a new dataset instead.")
+                data = _validated(tb_mapping.merge_period(rec["data"], period, stm, totals, basis=basis, fy_start=fy_start))
+                store.save(active, data, title=rec["title"])
+            ds_id, ds_title = active, rec["title"]
+        else:
+            data = _validated(tb_mapping.merge_period(None, period, stm, totals, title=title, basis=basis, fy_start=fy_start))
+            rec = store.create(title, data)
+            store.activate(rec["id"])
+            ds_id, ds_title = rec["id"], rec["title"]
+        remembered = _mapping_store().remember(mapping) if body.get("remember", True) else 0
+    except HTTPException:
+        raise
+    except (ValueError, KeyError, TypeError, DatasetError) as exc:
+        raise _bad(exc) from None
+    entry = data["tb_periods"][period]
+    return _json({"id": ds_id, "title": ds_title, "period": period, "remembered": remembered,
+                  "summary": {"income": stm["income"], "expenses": stm["expenses"], "profit": stm["profit"], "period_profit": entry["period_profit"], "basis": basis,
+                              "mapped": stm["mapped"], "unmapped": stm["unmapped"], "unmapped_accounts": stm["unmapped_accounts"], "balance_sheet": stm["balance_sheet"],
+                              "balanced": abs(totals["debit"] - totals["credit"]) <= Decimal("0.5")}}, 201)
+
+
+@router.post("/api/insights/budget/apply-monthly")
+def api_budget_apply_monthly(body: dict, user: dict = Depends(require("edit"))):
+    """Fill per-month budgets on a dataset that has monthly figures, from confirmed budget matches. Returns the updated dataset (not saved)."""
+    try:
+        rows = [{"line": r["line"], "amounts": {m: budget.to_decimal(v) for m, v in r["amounts"].items()}} for r in body["rows"]]
+        data = body["data"]
+        lines, months, skipped, ignored = budget.apply_budget_monthly(data["lines"], rows, body.get("confirmed") or {}, allowed_months=data.get("months") or [])
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _bad(exc) from None
+    return _json({"data": {**data, "lines": lines}, "months_filled": months, "not_months": skipped, "ignored_months": ignored})
+
+
+# -- review and sign-off ------------------------------------------------------------------------------------------
 
 def _rid(report_id: str) -> str:
     if not _RID.match(report_id):
@@ -203,41 +595,79 @@ def _rid(report_id: str) -> str:
     return report_id
 
 
-def _fingerprint(data: dict | None) -> str | None:
-    """What a decision is about: the numbers, not the presentation."""
-    if not data:
-        return None
-    keys = ("lines", "tb", "trial_balance", "balance_sheet", "fx_lines", "mapped", "unmapped", "period_months", "tolerance_pct",
-            "reported_profit", "tax", "reported_pat")
-    return data_hash({k: data[k] for k in keys if k in data})
+def _report_data(report_id: str) -> dict:
+    """The data a review is about, loaded **from the saved dataset named in the report id** (``<dataset>:<months>``).
+
+    The request never supplies it: if it did, an approver could send a clean dataset and approve a bad one.
+    """
+    dataset_id, _, rest = report_id.partition(":")
+    try:
+        data = copy.deepcopy(_datasets().get(dataset_id)["data"])
+    except DatasetError:
+        raise HTTPException(status_code=404, detail="There is no saved dataset for this report.") from None
+    if rest and rest != "all":
+        picked, months = rest.split("+"), data.get("months") or []
+        bad = [m for m in picked if m not in months]
+        if bad:
+            raise HTTPException(status_code=422, detail=f"unknown period month(s): {', '.join(bad)}")
+        data["period_months"] = picked
+    return data
+
+
+def _fingerprint(data: dict) -> str:
+    """What a decision is about: the figures of the period on screen (and the trial balance and FX behind them), not the whole file.
+
+    Adding next month's trial balance must not invalidate this month's approval, so only the selected period counts.
+    """
+    res = run_analysis(data)
+    key = (res["period_months"] or [""])[-1]
+    return data_hash({"rows": [(r["line"], r["section"], str(r["actual"]), str(r["budget"])) for r in res["bva"]["rows"]], "period": res["period_months"],
+                      "tolerance": str(res["bva"]["tolerance_pct"]), "tb": (data.get("tb_periods") or {}).get(key), "fx": data.get("fx_lines"),
+                      "flat": {k: data.get(k) for k in ("tb", "balance_sheet", "mapped", "unmapped")}})
 
 
 @router.get("/api/insights/review/{report_id}")
-def api_review_get(report_id: str):
+def api_review_get(report_id: str, user: dict = Depends(require("view"))):
     return _json(_review_store().status(_rid(report_id)))
 
 
+def _stale_aware_status(rid: str) -> dict:
+    try:
+        return _review_store().status(rid, _fingerprint(_report_data(rid)))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _bad(exc) from None
+
+
 @router.post("/api/insights/review/{report_id}/status")
-def api_review_status(report_id: str, body: dict):
-    """Status, marked stale if ``data`` differs from what was approved."""
-    return _json(_review_store().status(_rid(report_id), _fingerprint(body.get("data"))))
+def api_review_status(report_id: str, body: dict, user: dict = Depends(require("view"))):
+    """Status, marked stale if the saved figures differ from what was approved. (Anything in ``body`` is ignored.)"""
+    return _json(_stale_aware_status(_rid(report_id)))
 
 
 @router.post("/api/insights/review/{report_id}/comment")
-def api_review_comment(report_id: str, body: dict):
+def api_review_comment(report_id: str, body: dict, user: dict = Depends(require("comment"))):
+    rid = _rid(report_id)
     try:
-        _review_store().comment(_rid(report_id), body.get("actor", ""), body.get("text", ""), body.get("line"))
+        _review_store().comment(rid, user["username"], body.get("text", ""), body.get("line"))
     except ReviewError as exc:
         raise _bad(exc, 400) from None
-    return _json(_review_store().status(_rid(report_id), _fingerprint(body.get("data"))))
+    return _json(_stale_aware_status(rid))
+
+
+_ACTION_PERMISSION = {"submit": "submit", "approve": "decide", "reject": "decide", "reopen": "decide"}
 
 
 @router.post("/api/insights/review/{report_id}/{action}")
-def api_review_act(report_id: str, action: str, body: dict):
-    data = body.get("data")
+def api_review_act(report_id: str, action: str, request: Request, body: dict):
+    permission = _ACTION_PERMISSION.get(action)
+    if permission is None:
+        raise HTTPException(status_code=400, detail=f"Unknown action {action!r}. Use submit, approve, reject or reopen.")
+    user = require(permission)(request)
+    rid = _rid(report_id)
+    data = _report_data(rid)
     try:
-        battery = run_analysis(data)["checks"] if data else None        # the same checks the user saw on screen
-        res = _review_store().act(_rid(report_id), action, body.get("actor", ""), body.get("comment", ""), _fingerprint(data), battery)
+        analysis_result = run_analysis(data)                 # the checks come from the SAVED data, the same figures the report shows
+        res = _review_store().act(rid, action, user["username"], body.get("comment", ""), _fingerprint(data), analysis_result["checks"])
     except ReviewError as exc:
         raise _bad(exc, 400) from None
     except (ValueError, KeyError, TypeError) as exc:
@@ -245,9 +675,25 @@ def api_review_act(report_id: str, action: str, body: dict):
     return _json(res)
 
 
+# -- the app itself (public: it has to load to show the sign-in screen; every API above needs a session) ------------
+
+def _asset(name: str, media: str) -> Response:
+    path = _static / name
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="not found")
+    return Response(path.read_text(encoding="utf-8"), media_type=media, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/insights", response_class=HTMLResponse)
 def insights_page():
-    page = _static / "insights.html"
-    if not page.exists():
-        return HTMLResponse("<h1>insights page not found</h1>", status_code=404)
-    return HTMLResponse(page.read_text(encoding="utf-8"))
+    return _asset("index.html", "text/html; charset=utf-8")
+
+
+@router.get("/insights/app.js")
+def insights_js():
+    return _asset("app.js", "application/javascript; charset=utf-8")
+
+
+@router.get("/insights/app.css")
+def insights_css():
+    return _asset("app.css", "text/css; charset=utf-8")

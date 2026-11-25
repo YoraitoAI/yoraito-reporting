@@ -37,19 +37,27 @@ def test_full_lifecycle(store):
 
 
 def test_cannot_approve_through_a_critical_failure_or_without_checks(store):
+    store.act("r1", "submit", "Asha", fingerprint=H1)
     with pytest.raises(ReviewError, match="critical check fails.*out by 5.00"):
         store.act("r1", "approve", "Ben", fingerprint=H1, checks=CLOSED)
     with pytest.raises(ReviewError, match="without checks"):
         store.act("r1", "approve", "Ben", fingerprint=H1)
     with pytest.raises(ReviewError, match="without checks"):
         store.act("r1", "approve", "Ben", fingerprint=H1, checks={"has_data": False})
-    assert store.status("r1")["status"] == "pending"
+    assert store.status("r1")["status"] == "submitted"
 
 
 def test_warnings_need_an_acknowledging_comment(store):
+    store.act("r1", "submit", "Asha", fingerprint=H1)
     with pytest.raises(ReviewError, match="warning"):
         store.act("r1", "approve", "Ben", fingerprint=H1, checks=WARN)
     assert store.act("r1", "approve", "Ben", "travel spike is the annual conference", H1, WARN)["status"] == "approved"
+
+
+def test_a_report_must_be_submitted_before_it_can_be_approved(store):
+    with pytest.raises(ReviewError, match="must be submitted for review first"):
+        store.act("r1", "approve", "Ben", fingerprint=H1, checks=OPEN)
+    assert store.status("r1")["status"] == "pending"
 
 
 def test_reject_and_reopen_rules(store):
@@ -79,11 +87,13 @@ def test_a_name_is_required_and_actions_are_validated(store):
         store.comment("r1", "", "hello")
 
 
-def test_same_person_is_reported_not_forbidden(store):
+def test_the_preparer_cannot_approve_their_own_work_whatever_the_case_or_spaces(store):
     store.act("r1", "submit", "Asha", fingerprint=H1)
-    assert store.act("r1", "approve", " asha ", fingerprint=H1, checks=OPEN)["four_eyes"] is False
-    store.act("r2", "approve", "Ben", fingerprint=H1, checks=OPEN)                         # nobody submitted it
-    assert store.status("r2")["four_eyes"] is None
+    for who in ("Asha", " asha ", "ASHA"):
+        with pytest.raises(ReviewError, match="cannot also approve"):
+            store.act("r1", "approve", who, fingerprint=H1, checks=OPEN)
+    assert store.status("r1")["status"] == "submitted"
+    assert store.act("r1", "approve", "Ben", fingerprint=H1, checks=OPEN)["four_eyes"] is True
 
 
 def test_an_approval_does_not_outlive_the_data(store):
