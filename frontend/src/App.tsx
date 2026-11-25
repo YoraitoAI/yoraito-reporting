@@ -2,24 +2,20 @@ import React, { useEffect, useState, useRef } from 'react';
 import { AppShell, BarChart, LineChart, DataGrid } from '@yoraito/ui';
 import type { Column } from '@yoraito/ui';
 
-interface Kpi { code: string; name: string; formula: string; category: string; }
-interface LineageRow { kpi_id: string; period: string; source_id: string; source_type: string; source_system?: string; }
-interface ContentItem { id: string; type: string; name: string; description?: string; }
-
-const TABS = ['dashboard', 'reports', 'editor', 'consolidation', 'insights', 'ai'];
+interface Kpi { code: string; name: string; formula: string; category: string; glossary?: string; }
 
 export default function App() {
   const [kpis, setKpis] = useState<Kpi[]>([]);
   const [status, setStatus] = useState('loading');
   const [selected, setSelected] = useState<Kpi | null>(null);
-  const [lineage, setLineage] = useState<LineageRow[]>([]);
+  const [lineage, setLineage] = useState<any[]>([]);
   const [msg, setMsg] = useState('');
   const [aiText, setAiText] = useState('');
   const [aiQuestion, setAiQuestion] = useState('');
   const [aiAnswer, setAiAnswer] = useState('');
   const [tab, setTab] = useState('dashboard');
   const [reportData, setReportData] = useState<any>(null);
-  const [contentLib, setContentLib] = useState<ContentItem[]>([]);
+  const [contentLib, setContentLib] = useState<any[]>([]);
   const [reportSections, setReportSections] = useState<string[]>([]);
   const [reportTitle, setReportTitle] = useState('My Report');
   const [orientation, setOrientation] = useState('portrait');
@@ -29,10 +25,7 @@ export default function App() {
   const [contentFilter, setContentFilter] = useState('');
   const [contentPage, setContentPage] = useState(0);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const [consolidationData, setConsolidationData] = useState<any>(null);
-  const [insightsData, setInsightsData] = useState<any>(null);
-  const [divisionalData, setDivisionalData] = useState<any>(null);
-  const [goalseekData, setGoalseekData] = useState<any>(null);
+  const [result, setResult] = useState<any>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -119,10 +112,16 @@ export default function App() {
     setReportData({ kind, data: d });
   };
 
+  const callApi = async (url: string, body: any = null, method = 'POST') => {
+    const r = body ? await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) : await fetch(url, { method });
+    const d = await r.json();
+    setResult({ url, data: d });
+  };
+
   const addSection = (contentId: string) => setReportSections(prev => [...prev, contentId]);
   const removeSection = (idx: number) => setReportSections(prev => prev.filter((_, i) => i !== idx));
-  const moveUp = (idx: number) => { if (idx === 0) return; setReportSections(prev => { const arr = [...prev]; [arr[idx-1], arr[idx]] = [arr[idx], arr[idx-1]]; return arr; }); };
-  const moveDown = (idx: number) => { setReportSections(prev => { if (idx >= prev.length - 1) return prev; const arr = [...prev]; [arr[idx], arr[idx+1]] = [arr[idx+1], arr[idx]]; return arr; }); };
+  const moveUp = (idx: number) => { if (idx === 0) return; setReportSections(prev => { const arr = [...prev]; [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]]; return arr; }); };
+  const moveDown = (idx: number) => { setReportSections(prev => { if (idx >= prev.length - 1) return prev; const arr = [...prev]; [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]]; return arr; }); };
   const onDragStart = (idx: number) => setDragIdx(idx);
   const onDragOver = (e: React.DragEvent, idx: number) => { e.preventDefault(); if (dragIdx === null || dragIdx === idx) return; setReportSections(prev => { const arr = [...prev]; const [moved] = arr.splice(dragIdx, 1); arr.splice(idx, 0, moved); setDragIdx(idx); return arr; }); };
   const onDragEnd = () => setDragIdx(null);
@@ -153,7 +152,7 @@ export default function App() {
 
   const filteredContent = contentLib.filter(c => !contentFilter || c.name.toLowerCase().includes(contentFilter.toLowerCase()) || c.type.includes(contentFilter.toLowerCase()));
 
-  const tabs = ['dashboard', 'reports', 'editor', 'consolidation', 'insights', 'ai'];
+  const tabs = ['dashboard', 'reports', 'editor', 'consolidation', 'insights', 'ai', 'more'];
 
   return (
     <AppShell title="yoraito-reporting" nav={tabs.map(t => ({ label: t.charAt(0).toUpperCase() + t.slice(1), href: '#', active: tab === t }))} actions={<span>{status}</span>}>
@@ -199,17 +198,9 @@ export default function App() {
         <>
           <h1 style={{ fontSize: 20, marginBottom: 12 }}>Reports & Analysis</h1>
           <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
-            <button onClick={() => loadReport('trend')} style={{ padding: '6px 12px' }}>Trend Analysis</button>
-            <button onClick={() => loadReport('comparison')} style={{ padding: '6px 12px' }}>Comparison</button>
-            <button onClick={() => loadReport('forecast')} style={{ padding: '6px 12px' }}>Forecast</button>
-            <button onClick={() => loadReport('statements')} style={{ padding: '6px 12px' }}>P&L Statement</button>
-            <button onClick={() => loadReport('cashflow')} style={{ padding: '6px 12px' }}>Cash Flow</button>
-            <button onClick={() => loadReport('profitability')} style={{ padding: '6px 12px' }}>Profitability</button>
-            <button onClick={() => loadReport('insights')} style={{ padding: '6px 12px' }}>Insights</button>
-            <button onClick={() => loadReport('templates')} style={{ padding: '6px 12px' }}>Templates</button>
-            <button onClick={() => loadReport('three_way')} style={{ padding: '6px 12px' }}>Three-Way Forecast</button>
-            <button onClick={() => loadReport('divisional')} style={{ padding: '6px 12px' }}>Divisional</button>
-            <button onClick={() => loadReport('goalseek')} style={{ padding: '6px 12px' }}>Goalseek</button>
+            {['trend', 'comparison', 'forecast', 'statements', 'cashflow', 'profitability', 'insights', 'templates', 'three_way', 'divisional', 'goalseek'].map(k => (
+              <button key={k} onClick={() => loadReport(k)} style={{ padding: '6px 12px' }}>{k.replace('_', ' ')}</button>
+            ))}
           </div>
           {reportData && (
             <pre style={{ padding: 12, border: '1px solid #334', borderRadius: 8, fontSize: 12, overflow: 'auto', maxHeight: 400 }}>
@@ -287,6 +278,31 @@ export default function App() {
         </>
       )}
 
+      {tab === 'consolidation' && (
+        <>
+          <h1 style={{ fontSize: 20, marginBottom: 12 }}>Consolidation</h1>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+            <button onClick={() => callApi('/api/consolidation/groups', null, 'GET')} style={{ padding: '6px 12px' }}>List Groups</button>
+            <button onClick={() => callApi('/api/consolidation/chart')} style={{ padding: '6px 12px' }}>Standard Chart</button>
+          </div>
+          {result && <pre style={{ padding: 12, border: '1px solid #334', borderRadius: 8, fontSize: 12, overflow: 'auto', maxHeight: 300 }}>{JSON.stringify(result.data, null, 2)}</pre>}
+        </>
+      )}
+
+      {tab === 'insights' && (
+        <>
+          <h1 style={{ fontSize: 20, marginBottom: 12 }}>Insights Dashboard</h1>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+            <button onClick={() => callApi('/api/insights', { entities: { A: { revenue: 100 }, B: { revenue: 200 } }, metrics: ['revenue'] })} style={{ padding: '6px 12px' }}>Portfolio Summary</button>
+            <button onClick={() => callApi('/api/benchmark', { entities: { A: { revenue: 100 }, B: { revenue: 200 } }, metric: 'revenue' })} style={{ padding: '6px 12px' }}>Benchmark</button>
+            <button onClick={() => callApi('/api/templates')} style={{ padding: '6px 12px' }}>Templates</button>
+            <button onClick={() => callApi('/api/divisional', { rows: [{ department: 'Sales', revenue: 100, expenses: 40 }, { department: 'Eng', revenue: 80, expenses: 60 }], dimension: 'department' })} style={{ padding: '6px 12px' }}>Divisional</button>
+            <button onClick={() => callApi('/api/goalseek', { target: 1000, current: 800, driver: 'revenue', sensitivity: 0.5 })} style={{ padding: '6px 12px' }}>Goalseek</button>
+          </div>
+          {result && <pre style={{ padding: 12, border: '1px solid #334', borderRadius: 8, fontSize: 12, overflow: 'auto', maxHeight: 300 }}>{JSON.stringify(result.data, null, 2)}</pre>}
+        </>
+      )}
+
       {tab === 'ai' && (
         <>
           <h1 style={{ fontSize: 20, marginBottom: 12 }}>AI Assistant</h1>
@@ -299,26 +315,6 @@ export default function App() {
             <button onClick={runAiQuery} style={{ padding: '6px 12px' }}>AI Query</button>
           </div>
           {aiAnswer && <pre style={{ marginBottom: 12, padding: 12, border: '1px solid #334', borderRadius: 8, fontSize: 12, overflow: 'auto', maxHeight: 300 }}>{aiAnswer}</pre>}
-        </>
-      )}
-
-      {tab === 'consolidation' && (
-        <>
-          <h1 style={{ fontSize: 20, marginBottom: 12 }}>Consolidation</h1>
-          <p style={{ color: '#999' }}>Multi-entity consolidation (core consolidation engine wired).</p>
-          <button onClick={async () => { const r = await fetch('/api/consolidation/groups'); setMsg(JSON.stringify(await r.json())); }} style={{ padding: '6px 12px' }}>List Groups</button>
-          <button onClick={async () => { const r = await fetch('/api/consolidation/chart'); setMsg(JSON.stringify(await r.json()).slice(0, 200)); }} style={{ padding: '6px 12px' }}>Standard Chart</button>
-          {msg && <div style={{ marginTop: 12, color: '#4ade80' }}>{msg}</div>}
-        </>
-      )}
-
-      {tab === 'insights' && (
-        <>
-          <h1 style={{ fontSize: 20, marginBottom: 12 }}>Insights Dashboard</h1>
-          <button onClick={async () => { const r = await fetch('/api/insights', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entities: { A: { revenue: 100 }, B: { revenue: 200 } }, metrics: ['revenue'] }) }); setMsg(JSON.stringify(await r.json())); }} style={{ padding: '6px 12px' }}>Portfolio Summary</button>
-          <button onClick={async () => { const r = await fetch('/api/benchmark', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entities: { A: { revenue: 100 }, B: { revenue: 200 } }, metric: 'revenue' }) }); setMsg(JSON.stringify(await r.json())); }} style={{ padding: '6px 12px' }}>Benchmark</button>
-          <button onClick={async () => { const r = await fetch('/api/templates'); setMsg(JSON.stringify(await r.json()).slice(0, 300)); }} style={{ padding: '6px 12px' }}>Templates</button>
-          {msg && <div style={{ marginTop: 12, color: '#4ade80', whiteSpace: 'pre-wrap', fontSize: 12 }}>{msg}</div>}
         </>
       )}
     </AppShell>

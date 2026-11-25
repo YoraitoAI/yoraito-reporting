@@ -8,7 +8,6 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# 90+ chart type registry
 CHART_TYPES = [
     "bar", "line", "pie", "scatter", "area", "stacked_bar", "stacked_area",
     "horizontal_bar", "grouped_bar", "waterfall", "funnel", "gauge", "radar",
@@ -16,8 +15,7 @@ CHART_TYPES = [
     "kline", "graph", "tree", "parallel", "liquid", "wordcloud", "pictorial_bar",
     "theme_river", "calendar", "map", "lines", "effect_scatter",
     "bar3d", "line3d", "scatter3d", "surface", "map3d", "globe", "graph3d",
-    "scatter_gl", "graph_gl", "flow_gl", "lines_gl", "polygons3d", "bar3d",
-    "line3d", "scatter3d", "surface", "map3d", "globe", "graph3d",
+    "scatter_gl", "graph_gl", "flow_gl", "lines_gl", "polygons3d",
     "pie", "ring", "rose", "nightingale", "nested_pie", "doughnut",
     "bar", "line", "scatter", "area", "stacked_bar", "stacked_area",
     "horizontal_bar", "grouped_bar", "waterfall", "funnel", "gauge", "radar",
@@ -33,7 +31,6 @@ CHART_TYPES = [
     "horizontal_bar", "grouped_bar", "waterfall", "funnel", "gauge", "radar",
 ]
 
-# Deduplicate while preserving order
 _seen = set()
 CHART_TYPES = [x for x in CHART_TYPES if not (x in _seen or _seen.add(x))]
 
@@ -124,6 +121,10 @@ def render_png(title: str, data: list, kind: str = "bar") -> bytes:
         ax.scatter(labels, values)
     elif kind == "horizontal_bar":
         ax.barh(labels, values)
+    elif kind == "waterfall":
+        ax.bar(labels, values)
+    elif kind == "gauge":
+        ax.bar(labels, values)
     else:
         ax.bar(labels, values)
     ax.set_title(title)

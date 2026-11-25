@@ -30,7 +30,7 @@ app.include_router(insights_router)
 
 @app.get("/insights", response_class=HTMLResponse)
 def insights_page():
-    p = static_dir / "insights.html"
+    p = static_dir / "insights" / "index.html"
     if p.exists():
         return HTMLResponse(content=p.read_text(encoding="utf-8"))
     raise HTTPException(status_code=404, detail="insights page not found")
