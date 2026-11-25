@@ -2,6 +2,11 @@
 /* yoraito-reporting: budget analysis app. No build step; all text is added as text nodes, never as raw HTML. */
 
 /* ============================== helpers ============================== */
+// The DOM prints null and false as the words "null" and "false". Optional parts of a page are written as `cond ? node : null`, so drop those here, once, for every call.
+for (const name of ['append', 'prepend', 'replaceChildren']) {
+  const original = Element.prototype[name];
+  Element.prototype[name] = function (...kids) { return original.apply(this, kids.flat(Infinity).filter(k => k != null && k !== false)); };
+}
 const $ = id => document.getElementById(id);
 function el(tag, attrs, ...kids) {
   const n = document.createElement(tag);
@@ -55,10 +60,21 @@ async function api(path, {method = 'GET', body, form, quiet} = {}) {
   } catch (e) { throw new Error('Cannot reach the app. Is the server still running?'); }
   let j = null; try { j = await res.json(); } catch (e) {}
   if (res.status === 401 && S.user && !quiet) { S.user = null; renderLogin('Your session ended. Please sign in again.'); throw new Error('Signed out'); }
-  if (!res.ok) { const d = j && j.detail; throw new Error(typeof d === 'string' ? d : Array.isArray(d) ? d.map(x => x.msg).join('; ') : 'HTTP ' + res.status); }
+  if (!res.ok) { const d = j && j.detail, err = new Error(typeof d === 'string' ? d : Array.isArray(d) ? d.map(x => x.msg).join('; ') : 'HTTP ' + res.status); err.status = res.status; throw err; }
   return j;
 }
 const can = p => !!(S.user && S.user.permissions.includes(p));
+async function copyText(text) {
+  try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (e) {}
+  const ta = el('textarea', {style: 'position:fixed;left:-9999px;top:0', 'aria-hidden': 'true'}); ta.value = text; document.body.append(ta); ta.select();      // plain-http pages have no clipboard API
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) {} ta.remove(); return ok;
+}
+const csvCell = v => { let t = v == null ? '' : String(v); if (typeof v === 'string' && /^[=+\-@\t\r]/.test(t) && isNaN(Number(t))) t = "'" + t; return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+function downloadCSV(name, rows) {
+  const blob = new Blob(['\ufeff' + rows.map(r => r.map(csvCell).join(',')).join('\r\n')], {type: 'text/csv;charset=utf-8'});
+  const a = el('a', {href: URL.createObjectURL(blob), download: name}); document.body.append(a); a.click(); a.remove();
+}
+const exportBtn = (name, build) => el('button', {class: 'btn sec small no-print', onclick: () => { try { downloadCSV(name, build()); } catch (e) { toast(e.message, true); } }}, '⬇ CSV');
 const sym = () => (S.data && S.data.symbol) || '';
 function fmt(v) {
   if (v == null || v === '') return '—';
@@ -66,6 +82,7 @@ function fmt(v) {
   return (n < 0 ? '-' : '') + sym() + Math.abs(n).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + suffix;
 }
 const short = v => { const n = Number(v), a = Math.abs(n); return a >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : a >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : n.toFixed(0); };
+const signed = v => v == null || v === '' ? '—' : (Number(v) > 0 ? '+' : '') + fmt(v);
 const pct = v => v == null ? '—' : (Number(v) > 0 ? '+' : '') + Number(v).toFixed(1) + '%';
 const label = s => String(s || '').replace(/_/g, ' ');
 const pill = (s, text) => el('span', {class: 'pill ' + s}, text || label(s));
@@ -115,13 +132,18 @@ async function loadWorkspace() {
   await analyze();
 }
 
+let analyzeSeq = 0;
 async function analyze() {
+  const mine = ++analyzeSeq;                                                             // a slower, older answer must never replace a newer one
   S.error = null;
   const view = $('view'); if (view) view.replaceChildren(loadingBox('Analysing…'));
+  let res, review, error = null;
   try {
-    S.res = await api('/api/insights/analyze', {method: 'POST', body: analysisInput()});
-    S.review = await api(`/api/insights/review/${encodeURIComponent(reportId())}/status`, {method: 'POST', body: {data: analysisInput()}});
-  } catch (e) { if (!S.user) return; S.error = e.message; S.res = null; }
+    res = await api('/api/insights/analyze', {method: 'POST', body: analysisInput()});
+    review = await api(`/api/insights/review/${encodeURIComponent(reportId())}/status`, {method: 'POST', body: {}});
+  } catch (e) { if (!S.user) return; error = e.message; }
+  if (mine !== analyzeSeq) return;
+  if (error) { S.error = error; S.res = null; } else { S.res = res; S.review = review; }
   renderTopbar(); renderNav(); route();
 }
 
@@ -130,6 +152,8 @@ const NAV = [
   ['overview', 'Overview', ['M4 12 12 4l8 8', 'M6 10v9h12v-9'], 'view'],
   ['pl', 'P&L: budget vs actual', ['M5 19V10', 'M12 19V5', 'M19 19v-6'], 'view'],
   ['analysis', 'Analysis', ['M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12z', 'M15.5 15.5 20 20'], 'view'],
+  ['bs', 'Balance sheet', ['M5 20V9', 'M10 20V5', 'M15 20v-8', 'M20 20V7'], 'view'],
+  ['cf', 'Cash flow', ['M4 8h13l-3-3', 'M20 16H7l3 3'], 'view'],
   ['fx', 'Revenue FX', ['M4 17 10 11l4 4 6-7', 'M15 8h5v5'], 'view'],
   ['checks', 'Checks', ['M5 5h14v14H5z', 'M8.5 12.3l2.2 2.2 4.3-4.8'], 'view'],
   ['reports', 'Reports', ['M7 3.5h7l4 4V20H6V3.5z', 'M9 13h6M9 16.5h6'], 'view'],
@@ -137,7 +161,7 @@ const NAV = [
   ['data', 'Data', ['M12 4v11', 'M8 11.5 12 15.5l4-4', 'M5 18v1h14v-1'], 'view'],
   ['users', 'Users', ['M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5', 'M17 8v5M14.5 10.5h5'], 'users'],
 ];
-const TITLES = {overview: 'Overview', pl: 'P&L: budget vs actual', analysis: 'Analysis', fx: 'Revenue: volume vs exchange rate', checks: 'Reliability checks',
+const TITLES = {overview: 'Overview', pl: 'P&L: budget vs actual', analysis: 'Analysis', fx: 'Revenue: volume vs exchange rate', bs: 'Balance sheet', cf: 'Cash flow', checks: 'Reliability checks',
                 reports: 'Reports', review: 'Review & sign-off', data: 'Data', users: 'Users', account: 'My account'};
 
 function renderShell() {
@@ -187,7 +211,7 @@ function parseHash() {
   return {name: name || 'overview', param: rest.length ? decodeURIComponent(rest.join('/')) : null};
 }
 
-const VIEWS = () => ({overview: viewOverview, pl: viewPL, analysis: viewAnalysis, fx: viewFX, checks: viewChecks, reports: viewReports, review: viewReview, data: viewData, users: viewUsers, account: viewAccount});
+const VIEWS = () => ({overview: viewOverview, pl: viewPL, analysis: viewAnalysis, fx: viewFX, bs: viewBS, cf: viewCF, checks: viewChecks, reports: viewReports, review: viewReview, data: viewData, users: viewUsers, account: viewAccount});
 function route() {
   if (!S.user || !$('view')) return;
   let {name, param} = parseHash();
@@ -239,6 +263,8 @@ function viewOverview() {
   for (const k of c.checks.filter(k => k.status === 'fail')) attn.push(['var(--bad)', k.check + ': ' + k.detail, '#/checks', 'Fix']);
   for (const k of c.checks.filter(k => k.status === 'warn')) attn.push(['var(--amber)', k.check + ': ' + k.detail, '#/checks', 'Review']);
   if (b.counts.unbudgeted) attn.push(['var(--amber)', `${b.counts.unbudgeted} line(s) have amounts but no budget.`, '#/pl', 'See lines']);
+  const tbp = (S.data.tb_periods || {})[(r.period_months || []).slice(-1)[0]], left = tbp && tbp.unmapped_accounts || [];
+  if (left.length) attn.push(['var(--bad)', `${left.length} ledger(s) are not placed in the MIS and are left out: ${left.slice(0, 4).join(', ')}${left.length > 4 ? ' …' : ''}.`, '#/data', 'Place them']);
   const worst = b.drivers.find(d => Number(d.profit_impact) < 0);
   if (worst) attn.push(['var(--bad)', `Biggest drag on profit: ${worst.line}, ${fmt(Math.abs(Number(worst.variance)))} ${worst.section === 'expense' ? 'over' : 'below'} budget.`, '#/pl/' + encodeURIComponent(worst.line), 'Drill down']);
   if (rev.status !== 'approved') attn.push(['var(--brand)', rev.stale ? rev.reset_reason + ' It needs review again.' : `This report is ${rev.status}: nobody has signed it off yet.`, '#/review', 'Review']);
@@ -278,23 +304,26 @@ function viewPL() {
   const head = (key, text, num) => el('th', {class: 'sortable' + (num ? ' num' : ''), 'aria-sort': st.sort === key ? (st.dir > 0 ? 'ascending' : 'descending') : 'none', onclick: () => { st.dir = st.sort === key ? -st.dir : -1; st.sort = key; draw(); }}, text + (st.sort === key ? (st.dir > 0 ? ' ▲' : ' ▼') : ''));
   const row = r => el('tr', {class: 'click', tabindex: '0', onclick: () => { location.hash = '#/pl/' + encodeURIComponent(r.line); }, onkeydown: e => { if (e.key === 'Enter') location.hash = '#/pl/' + encodeURIComponent(r.line); }},
     el('td', {}, r.line, r.group ? el('span', {class: 'hint'}, '  ' + r.group) : null), el('td', {class: 'num'}, fmt(r.budget)), el('td', {class: 'num'}, fmt(r.actual)), el('td', {class: 'num'}, fmt(r.variance)), el('td', {class: 'num'}, pct(r.variance_pct)),
-    el('td', {style: 'width:130px'}, el('div', {class: 'bar', title: 'Effect on profit: ' + fmt(r.profit_impact)}, el('i', {class: Number(r.profit_impact) >= 0 ? 'pos' : 'neg', style: `width:${Math.abs(Number(r.profit_impact)) / (max || 1) * 100}%`}))), el('td', {}, pill(r.status)));
-  const tot = (t, s) => el('tr', {class: 'total'}, el('td', {}, t), el('td', {class: 'num'}, fmt(s.budget)), el('td', {class: 'num'}, fmt(s.actual)), el('td', {class: 'num'}, fmt(s.variance)), el('td', {class: 'num'}, pct(s.variance_pct)), el('td', {}), el('td', {}, pill(s.status)));
+    el('td', {class: 'num', style: 'color:' + (Number(r.profit_impact) > 0 ? 'var(--ok)' : Number(r.profit_impact) < 0 ? 'var(--bad)' : 'inherit'), title: Number(r.profit_impact) >= 0 ? 'helps profit' : 'hurts profit'}, signed(r.profit_impact)),
+    el('td', {style: 'width:110px'}, el('div', {class: 'bar', title: 'Effect on profit: ' + fmt(r.profit_impact)}, el('i', {class: Number(r.profit_impact) >= 0 ? 'pos' : 'neg', style: `width:${Math.abs(Number(r.profit_impact)) / (max || 1) * 100}%`}))), el('td', {}, pill(r.status)));
+  const tot = (t, s, effect) => el('tr', {class: 'total'}, el('td', {}, t), el('td', {class: 'num'}, fmt(s.budget)), el('td', {class: 'num'}, fmt(s.actual)), el('td', {class: 'num'}, fmt(s.variance)), el('td', {class: 'num'}, pct(s.variance_pct)), el('td', {class: 'num'}, signed(effect)), el('td', {}), el('td', {}, pill(s.status)));
   const max = Math.max(1, ...b.rows.map(r => Math.abs(Number(r.profit_impact))));
   function draw() {
     const q = st.q.trim().toLowerCase(), pick = sec => b.rows.filter(r => r.section === sec && (st.section === 'all' || st.section === sec) && (st.status === 'all' || r.status === st.status) && (!q || (r.line + ' ' + r.group).toLowerCase().includes(q)))
       .sort((x, y) => { const f = sorts[st.sort], a = f(x), c = f(y); return (a < c ? -1 : a > c ? 1 : 0) * st.dir; });
     const inc = pick('income'), exp = pick('expense'), kids = [];
-    if (inc.length) kids.push(...inc.map(row), tot('Total income', b.income));
-    if (exp.length) kids.push(...exp.map(row), tot('Total expenses', b.expenses));
-    if (inc.length || exp.length) kids.push(tot('Net profit', b.net));
-    body.replaceChildren(...(kids.length ? kids : [el('tr', {}, el('td', {colspan: 7}, stateBox('No lines match', 'Clear the search or the filters.'))) ]));
+    if (inc.length) kids.push(...inc.map(row), tot('Total income', b.income, b.income.variance));
+    if (exp.length) kids.push(...exp.map(row), tot('Total expenses', b.expenses, -Number(b.expenses.variance)));
+    if (inc.length || exp.length) kids.push(tot('Net profit', b.net, b.net.variance));
+    body.replaceChildren(...(kids.length ? kids : [el('tr', {}, el('td', {colspan: 8}, stateBox('No lines match', 'Clear the search or the filters.'))) ]));
   }
   draw();
   return el('div', {}, el('div', {class: 'card'}, el('div', {class: 'row', style: 'margin-bottom:10px'}, search,
       mkSel('section', [['all', 'Income and expenses'], ['income', 'Income only'], ['expense', 'Expenses only']]), mkSel('status', [['all', 'Any status'], ['adverse', 'Adverse'], ['favourable', 'Favourable'], ['unbudgeted', 'Unbudgeted'], ['on_track', 'On track']]),
-      el('span', {class: 'grow'}), el('span', {class: 'hint'}, `Judged for profit; within ${b.tolerance_pct}% is on track. Totals ignore the filters.`)),
-    el('div', {class: 'tablewrap'}, el('table', {}, el('thead', {}, el('tr', {}, head('name', 'Line'), head('budget', 'Budget', 1), head('actual', 'Actual', 1), head('variance', 'Variance', 1), el('th', {class: 'num'}, 'Var %'), head('impact', 'Effect on profit'), el('th', {}, 'Status'))), body))));
+      el('span', {class: 'grow'}), el('span', {class: 'hint'}, `Judged for profit; within ${b.tolerance_pct}% is on track. Profit effect: positive helps profit. Totals ignore the filters.`),
+      exportBtn((S.ws.active_id || 'report') + '-pl.csv', () => [['Line', 'Section', 'Group', 'Budget', 'Actual', 'Variance', 'Variance %', 'Profit effect', 'Status'],
+        ...b.rows.map(r => [r.line, r.section, r.group, r.budget, r.actual, r.variance, r.variance_pct, r.profit_impact, r.status])])),
+    el('div', {class: 'tablewrap'}, el('table', {}, el('thead', {}, el('tr', {}, head('name', 'Line'), head('budget', 'Budget', 1), head('actual', 'Actual', 1), head('variance', 'Variance', 1), el('th', {class: 'num'}, 'Var %'), head('impact', 'Profit effect', 1), el('th', {}, ''), el('th', {}, 'Status'))), body))));
 }
 
 /* line drill-down drawer */
@@ -307,7 +336,7 @@ function openLine(name) {
   const drawThread = () => { const cs = (S.review.comments || []).filter(c => c.line === name);
     thread.replaceChildren(...(cs.length ? cs.map(c => el('div', {class: 'c'}, el('b', {}, c.author), ' ', el('small', {}, when(c.at)), el('div', {}, c.text))) : [el('p', {class: 'muted'}, 'No comments on this line yet.')])); };
   const send = async () => { if (!input.value.trim()) return;
-    try { S.review = await api(`/api/insights/review/${encodeURIComponent(reportId())}/comment`, {method: 'POST', body: {text: input.value, line: name, data: analysisInput()}}); input.value = ''; drawThread(); }
+    try { S.review = await api(`/api/insights/review/${encodeURIComponent(reportId())}/comment`, {method: 'POST', body: {text: input.value, line: name}}); input.value = ''; drawThread(); }
     catch (e) { toast(e.message, true); } };
   input.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
   drawThread();
@@ -368,6 +397,75 @@ function viewChecks() {
       el('div', {}, el('div', {}, el('b', {}, k.check), el('span', {class: 'sev ' + k.severity}, k.severity)), el('div', {class: 'd'}, k.detail)))));
 }
 
+/* ============================== Balance sheet and cash flow ============================== */
+const sumOf = (list, f = x => x.amount) => list.reduce((a, x) => a + Number(f(x) || 0), 0);
+function notFromTB(what) {
+  return el('div', {class: 'card'}, stateBox('No ' + what, 'This is built from trial balances: upload one for each month on the Data page.'), el('p', {style: 'text-align:center'}, el('a', {class: 'btn', href: '#/data'}, 'Go to Data')));
+}
+
+function viewBS() {
+  const b = S.res.balance_sheet; if (!b) return notFromTB('balance sheet');
+  const prev = new Map((b.previous_lines || []).map(l => [l.section + '|' + l.line, Number(l.amount)]));
+  const by = sec => b.lines.filter(l => l.section === sec), assets = by('asset'), liabs = by('liability'), eq = by('equity');
+  const A = Number(b.totals.assets), L = Number(b.totals.liabilities), E = Number(b.totals.equity), diff = A - (L + E), profitIn = E - sumOf(eq);
+  const prevTotal = sec => b.previous_lines ? sumOf(b.previous_lines.filter(l => l.section === sec)) : null;
+  const block = (title, rows, extra) => {
+    const groups = [...new Set(rows.map(r => r.group || 'Other'))], out = [];
+    for (const g of groups) {
+      const items = rows.filter(r => (r.group || 'Other') === g);
+      out.push(el('tr', {class: 'total'}, el('td', {}, g), el('td', {class: 'num'}, fmt(sumOf(items))), b.previous_lines ? el('td', {class: 'num'}, fmt(sumOf(items, x => prev.get(x.section + '|' + x.line)))) : null, b.previous_lines ? el('td', {class: 'num'}, signed(sumOf(items) - sumOf(items, x => prev.get(x.section + '|' + x.line)))) : null));
+      for (const r of items) { const was = prev.get(r.section + '|' + r.line);
+        out.push(el('tr', {}, el('td', {style: 'padding-left:28px'}, r.line), el('td', {class: 'num'}, fmt(r.amount)), b.previous_lines ? el('td', {class: 'num'}, was == null ? '—' : fmt(was)) : null, b.previous_lines ? el('td', {class: 'num'}, signed(Number(r.amount) - (was || 0))) : null)); }
+    }
+    if (extra) out.push(extra);
+    return out;
+  };
+  const head = el('thead', {}, el('tr', {}, el('th', {}, 'As at ' + b.period), el('th', {class: 'num'}, b.period), b.previous_lines ? el('th', {class: 'num'}, b.previous_period) : null, b.previous_lines ? el('th', {class: 'num'}, 'Change') : null));
+  const subtotal = (t, v, p) => el('tr', {class: 'total'}, el('td', {}, el('b', {}, t)), el('td', {class: 'num'}, el('b', {}, fmt(v))), b.previous_lines ? el('td', {class: 'num'}, p == null ? '—' : fmt(p)) : null, b.previous_lines ? el('td', {class: 'num'}, p == null ? '' : signed(v - p)) : null);
+  const profitRow = Math.abs(profitIn) > 0.005 ? el('tr', {}, el('td', {style: 'padding-left:28px'}, 'Profit in the trial balance (not yet closed to equity)'), el('td', {class: 'num'}, fmt(profitIn)), b.previous_lines ? el('td', {class: 'num'}, '') : null, b.previous_lines ? el('td', {class: 'num'}, '') : null) : null;
+  const funding = [...liabs, ...eq].reduce((m, r) => m.set(r.group || 'Other', (m.get(r.group || 'Other') || 0) + Number(r.amount)), new Map());
+  if (Math.abs(profitIn) > 0.005) funding.set('Profit for the period', profitIn);
+  const owns = assets.reduce((m, r) => m.set(r.group || 'Other', (m.get(r.group || 'Other') || 0) + Number(r.amount)), new Map());
+  const toItems = m => [...m].filter(([, v]) => v > 0).map(([label, value]) => ({label, value}));
+  return el('div', {},
+    el('div', {class: 'banner ' + (Math.abs(diff) <= 0.5 ? 'ok' : 'err')}, Math.abs(diff) <= 0.5 ? el('b', {}, 'The balance sheet balances ✓ ') : el('b', {}, 'The balance sheet does not balance. '),
+      `Assets ${fmt(A)} · liabilities ${fmt(L)} · equity ${fmt(E)}` + (Math.abs(diff) <= 0.5 ? '.' : ` · out by ${fmt(Math.abs(diff))}. A ledger is probably missing or placed in the wrong section.`)),
+    b.basis === 'ytd' ? el('div', {class: 'banner info'}, 'This month was loaded from a year-to-date file. Balance sheet figures are closing balances either way.') : null,
+    el('div', {class: 'grid2'}, chartCard('What the business owns', 'Assets by group.', chartDonut(toItems(owns))), chartCard('How it is funded', 'Liabilities, equity and profit by group.', chartDonut(toItems(funding)))),
+    el('div', {class: 'card'}, el('div', {class: 'row', style: 'margin-bottom:8px'}, el('h2', {class: 'grow'}, 'Balance sheet'), exportBtn((S.ws.active_id || 'report') + '-balance-sheet-' + b.period + '.csv',
+        () => [['Section', 'Group', 'Line', b.period, ...(b.previous_lines ? [b.previous_period] : [])], ...b.lines.map(l => [l.section, l.group, l.line, l.amount, ...(b.previous_lines ? [prev.get(l.section + '|' + l.line) ?? ''] : [])]),
+          ['total', '', 'Profit in the trial balance', profitIn.toFixed(2)], ['total', '', 'Total assets', A.toFixed(2)], ['total', '', 'Total liabilities and equity', (L + E).toFixed(2)]])),
+      el('div', {class: 'tablewrap'}, el('table', {}, head, el('tbody', {},
+        ...block('Assets', assets), subtotal('Total assets', A, prevTotal('asset')),
+        ...block('Liabilities', liabs), subtotal('Total liabilities', L, prevTotal('liability')),
+        ...block('Equity', eq, profitRow), subtotal('Total equity', E, b.previous_lines ? prevTotal('equity') : null))))));
+}
+
+function viewCF() {
+  const bs = S.res.balance_sheet, c = S.res.cash_flow;
+  if (!bs) return notFromTB('cash flow statement');
+  if (!c) return el('div', {class: 'card'}, stateBox('A cash flow statement needs a previous month', `Cash flow is the change between two balance sheets. ${bs.period} is the earliest month with a trial balance, so there is nothing to compare it with. Add the next month's trial balance on the Data page.`),
+    el('p', {style: 'text-align:center'}, el('a', {class: 'btn', href: '#/data'}, 'Go to Data')));
+  const un = Number(c.unexplained), ok = Math.abs(un) <= 0.5, sec = k => c.rows.filter(r => r.section === k);
+  const steps = [{label: 'Opening cash', value: c.opening_cash, kind: 'total'}, {label: 'Operating', value: c.operating}, {label: 'Investing', value: c.investing}, {label: 'Financing', value: c.financing},
+    ...(ok ? [] : [{label: 'Unexplained', value: un}]), {label: 'Closing cash', value: c.closing_cash, kind: 'total'}];
+  const part = (title, key, total) => [el('tr', {class: 'total'}, el('td', {}, title), el('td', {class: 'num'}, fmt(total))), ...sec(key).map(r => el('tr', {}, el('td', {style: 'padding-left:28px'}, r.label), el('td', {class: 'num'}, signed(r.amount))))];
+  return el('div', {},
+    el('div', {class: 'banner ' + (ok ? 'ok' : 'warn')}, ok ? el('b', {}, 'The cash flow explains the whole change in cash ✓ ') : el('b', {}, `${fmt(Math.abs(un))} of the change in cash is not explained. `),
+      `Cash went from ${fmt(c.opening_cash)} (${c.previous_period}) to ${fmt(c.closing_cash)} (${c.period}), a change of ${signed(c.actual_change)}.` + (ok ? '' : ' That usually means a ledger is in the wrong section or group, or a month is missing between these two trial balances.')),
+    el('div', {class: 'kpis'}, kpi('Operating', signed(c.operating), 'from running the business', Number(c.operating) >= 0 ? 'ok' : 'warn'), kpi('Investing', signed(c.investing), 'fixed assets bought or sold'), kpi('Financing', signed(c.financing), 'loans and equity'),
+      kpi('Net change in cash', signed(c.net_change), 'as the statement explains it', Number(c.net_change) >= 0 ? 'ok' : 'warn')),
+    el('div', {class: 'grid2'}, chartCard('Cash bridge', `Opening cash to closing cash, ${c.previous_period} to ${c.period}.`, chartWaterfall(steps), legend(['#9aa0bd', 'Opening and closing cash'], ['#1e8e4a', 'Cash in'], ['#c0392b', 'Cash out'])),
+      el('div', {class: 'card'}, el('div', {class: 'row', style: 'margin-bottom:8px'}, el('h2', {class: 'grow'}, 'Cash flow statement'), exportBtn((S.ws.active_id || 'report') + '-cash-flow-' + c.period + '.csv',
+        () => [['Section', 'Line', 'Amount'], ...c.rows.map(r => [r.section, r.label, r.amount]), ['total', 'Operating', c.operating], ['total', 'Investing', c.investing], ['total', 'Financing', c.financing], ['total', 'Net change', c.net_change],
+          ['cash', 'Opening cash', c.opening_cash], ['cash', 'Closing cash', c.closing_cash], ['cash', 'Actual change in cash', c.actual_change], ['cash', 'Not explained', c.unexplained]])),
+        el('div', {class: 'tablewrap'}, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, c.period), el('th', {class: 'num'}, 'Amount'))), el('tbody', {},
+          ...part('Operating activities', 'operating', c.operating), ...part('Investing activities', 'investing', c.investing), ...part('Financing activities', 'financing', c.financing),
+          el('tr', {class: 'total'}, el('td', {}, 'Net change in cash'), el('td', {class: 'num'}, fmt(c.net_change))), el('tr', {}, el('td', {}, 'Opening cash'), el('td', {class: 'num'}, fmt(c.opening_cash))),
+          el('tr', {}, el('td', {}, 'Closing cash (from the balance sheet)'), el('td', {class: 'num'}, fmt(c.closing_cash))), ok ? null : el('tr', {}, el('td', {}, 'Not explained'), el('td', {class: 'num'}, fmt(c.unexplained)))))))),
+    el('p', {class: 'hint'}, 'Indirect method: profit, plus depreciation, adjusted for the change in receivables, stock, payables and other current items. Worked out by code from the two balance sheets: nothing is estimated.'));
+}
+
 /* ============================== Reports ============================== */
 async function downloadMis(btn) {
   btn.disabled = true;
@@ -379,7 +477,7 @@ async function downloadMis(btn) {
   } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
 }
 /* ============================== charts ============================== */
-const PALETTE = ['#4361ee', '#1e8e4a', '#d99a00', '#c0392b', '#8e44ad', '#16a085', '#e67e22', '#34495e', '#e84393', '#7f8c8d'];
+const PALETTE = ['#4361ee', '#8e44ad', '#0aa3c2', '#e67e22', '#34495e', '#e84393', '#7f8c8d', '#6c5ce7'];       // never green, amber or red: those only ever mean good, caution, bad
 const axisFmt = v => { const [div, suffix] = UNITS[S.unit] || UNITS.units; return S.unit === 'units' ? short(v) : (v / div).toLocaleString('en-US', {maximumFractionDigits: 1}) + suffix.trim(); };
 const trunc = (t, n) => String(t).length > n ? String(t).slice(0, n - 1) + '…' : String(t);
 function niceScale(min, max, n = 4) {
@@ -534,16 +632,16 @@ function tileDialog() {
 function viewReports() {
   const r = S.res, b = r.bva, inc = Number(b.income.actual), margin = inc ? Number(b.net.actual) / inc * 100 : null, trend = r.trend, host = el('div');
   const monthly = trend.length > 1
-    ? [chartBars({labels: trend.map(t => t.month), series: [{name: 'Income', color: '#4361ee', values: trend.map(t => t.income_actual)}, {name: 'Expenses', color: '#c3c8e0', values: trend.map(t => t.expenses_actual)}, {name: 'Net profit', color: '#1e8e4a', kind: 'line', values: trend.map(t => t.net_actual)}]}),
-       legend(['#4361ee', 'Income'], ['#c3c8e0', 'Expenses'], ['#1e8e4a', 'Net profit'])]
+    ? [chartBars({labels: trend.map(t => t.month), series: [{name: 'Income', color: '#4361ee', values: trend.map(t => t.income_actual)}, {name: 'Expenses', color: '#c3c8e0', values: trend.map(t => t.expenses_actual)}, {name: 'Net profit', color: '#8e44ad', kind: 'line', values: trend.map(t => t.net_actual)}]}),
+       legend(['#4361ee', 'Income'], ['#c3c8e0', 'Expenses'], ['#8e44ad', 'Net profit'])]
     : [chartBars({labels: ['Income', 'Expenses', 'Net profit'], series: [{name: 'Actual', color: '#4361ee', values: [b.income.actual, b.expenses.actual, b.net.actual]}, {name: 'Budget', color: '#c3c8e0', values: [b.income.budget, b.expenses.budget, b.net.budget]}]}), legend(['#4361ee', 'Actual'], ['#c3c8e0', 'Budget'])];
   const drivers = b.drivers.slice(0, 5), explained = drivers.reduce((a, d) => a + Number(d.profit_impact), 0), other = Number(b.net.variance) - explained;
   const steps = [{label: 'Budget profit', value: b.net.budget, kind: 'total'}, ...drivers.map(d => ({label: d.line, value: d.profit_impact})), ...(Math.abs(other) > 0.005 ? [{label: 'All other lines', value: other}] : []), {label: 'Actual profit', value: b.net.actual, kind: 'total'}];
   const groups = r.groups, expG = groups.filter(g => g.section === 'expense').map(g => ({label: g.group, value: g.actual})), incG = groups.filter(g => g.section === 'income').map(g => ({label: g.group, value: g.actual}));
   const ratios = r.ratios.filter(x => x.section === 'expense' && x.pct_of_revenue != null).map(x => ({label: x.line, pct: Number(x.pct_of_revenue)})).sort((x, y) => y.pct - x.pct).slice(0, 8);
   const fx = r.fx ? chartCard('Revenue variance: volume vs exchange rate', 'How much of the revenue variance is selling more or less, and how much is the currency.', chartBars({labels: [...r.fx.lines.map(l => l.name), 'Total'], stacked: true, height: 230,
-      series: [{name: 'Volume', color: '#4361ee', values: [...r.fx.lines.map(l => l.volume_variance), r.fx.total.volume_variance]}, {name: 'Exchange rate', color: '#d99a00', values: [...r.fx.lines.map(l => l.fx_variance), r.fx.total.fx_variance]}]}),
-    legend(['#4361ee', 'Volume'], ['#d99a00', 'Exchange rate'])) : null;
+      series: [{name: 'Volume', color: '#4361ee', values: [...r.fx.lines.map(l => l.volume_variance), r.fx.total.volume_variance]}, {name: 'Exchange rate', color: '#0aa3c2', values: [...r.fx.lines.map(l => l.fx_variance), r.fx.total.fx_variance]}]}),
+    legend(['#4361ee', 'Volume'], ['#0aa3c2', 'Exchange rate'])) : null;
   const tilesBox = el('div', {class: 'tiles'});
   let tiles = loadTiles();
   const drawTiles = () => tilesBox.replaceChildren(...(tiles.length ? tiles.map(t => el('div', {class: 'card chartcard'}, el('div', {class: 'row', style: 'margin-bottom:4px'}, el('h2', {class: 'grow'}, t.title), el('span', {class: 'hint'}, TYPES.find(x => x[0] === t.type)[1]),
@@ -565,7 +663,7 @@ function viewReports() {
       el('button', {class: 'btn', onclick: async () => { const t = await tileDialog(); if (t) { tiles = [...tiles, t]; saveTiles(tiles); drawTiles(); } }}, '＋ Add chart')),
     tilesBox,
     el('div', {class: 'card'}, el('h2', {}, 'Commentary'), el('p', {class: 'sub'}, 'Written by code from the figures: repeatable, nothing estimated.'), el('pre', {class: 'narr'}, cleanNarrative(r.narrative)),
-      el('div', {class: 'row no-print', style: 'margin-top:10px'}, el('button', {class: 'btn sec small', onclick: () => navigator.clipboard.writeText(cleanNarrative(r.narrative)).then(() => toast('Copied.'), () => toast('Copy failed: select the text instead.', true))}, 'Copy text'))),
+      el('div', {class: 'row no-print', style: 'margin-top:10px'}, el('button', {class: 'btn sec small', onclick: async () => { (await copyText(cleanNarrative(r.narrative))) ? toast('Copied.') : toast('Copy failed: select the text instead.', true); }}, 'Copy text'))),
     el('div', {class: 'card'}, el('h2', {}, 'Checks and sign-off'), el('div', {class: 'row'}, pill(r.checks.gate_open ? 'pass' : 'fail', r.checks.gate_open ? 'Sign-off gate open' : 'Sign-off gate closed'), pill(r.checks.warn ? 'warn' : 'pass', r.checks.warn === 1 ? '1 warning' : r.checks.warn + ' warnings'), pill(S.review.status),
       el('span', {class: 'muted'}, S.review.status === 'approved' ? `Approved by ${S.review.approved_by}${S.review.prepared_by ? ', prepared by ' + S.review.prepared_by : ''}.` : 'Not approved yet.'), el('a', {href: '#/review', class: 'no-print'}, 'Review →')))].filter(Boolean));
   return host;
@@ -576,10 +674,10 @@ function viewReview() {
   const s = S.review, c = S.res.checks, comment = el('input', {type: 'text', placeholder: 'Comment (required to reject, reopen, or approve with warnings)', maxlength: 300, class: 'grow'});
   const act = (a, text, cls, perm) => el('button', {class: 'btn ' + cls, disabled: !s.can[a] || !can(perm) || (a === 'approve' && !c.gate_open),
     title: !can(perm) ? `Your role (${S.user.role}) cannot do this.` : a === 'approve' && !c.gate_open ? 'A critical check is failing: see Checks' : !s.can[a] ? 'Not available in the current state' : '',
-    onclick: async () => { try { S.review = await api(`/api/insights/review/${encodeURIComponent(reportId())}/${a}`, {method: 'POST', body: {comment: comment.value, data: analysisInput()}}); toast(text + ': recorded.'); route(); }
+    onclick: async () => { try { S.review = await api(`/api/insights/review/${encodeURIComponent(reportId())}/${a}`, {method: 'POST', body: {comment: comment.value}}); toast(text + ': recorded.'); route(); }
       catch (e) { toast(e.message, true); } }}, text);
   const add = el('input', {type: 'text', placeholder: 'Add a comment to the discussion…', maxlength: 300, class: 'grow'});
-  const send = async () => { try { S.review = await api(`/api/insights/review/${encodeURIComponent(reportId())}/comment`, {method: 'POST', body: {text: add.value, data: analysisInput()}}); route(); } catch (e) { toast(e.message, true); } };
+  const send = async () => { try { S.review = await api(`/api/insights/review/${encodeURIComponent(reportId())}/comment`, {method: 'POST', body: {text: add.value}}); route(); } catch (e) { toast(e.message, true); } };
   add.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
   return el('div', {},
     s.stale ? el('div', {class: 'banner warn'}, '⚠ ' + s.reset_reason + ' It needs to be reviewed again.') : null,
@@ -667,11 +765,13 @@ function viewData() {
     const out = el('div', {style: 'margin-top:12px'}), file = el('input', {type: 'file', accept: '.xlsx', hidden: true, onchange: async () => {
       const f = file.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); fd.append('actual_names', JSON.stringify(S.data.lines.map(l => l.line)));
       let r; try { r = await api('/api/insights/budget/upload', {method: 'POST', form: fd}); } catch (e) { out.replaceChildren(errorBox(e.message)); return; }
-      const sel = new Map();
+      const sel = new Map(), monthBoxes = r.months.map(m => el('label', {class: 'inline'}, el('input', {type: 'checkbox', checked: true, value: m}), m));
       out.replaceChildren(el('div', {class: 'banner info'}, `Found ${r.rows.length} budget row(s) across ${r.months.length} month(s). Check the proposed matches, then apply. Nothing is saved until you do.`),
         el('div', {class: 'tablewrap'}, el('table', {}, el('thead', {}, el('tr', {}, ['Budget row', 'Match to your line', 'Confidence'].map(h => el('th', {}, h)))), el('tbody', {}, r.proposals.map(p => {
           const s = el('select', {}, el('option', {value: ''}, '— skip —'), ...S.data.lines.map(l => el('option', {value: l.line, selected: l.line === p.match}, l.line))); sel.set(p.budget_line, s);
           return el('tr', {}, el('td', {}, p.budget_line, p.shared_with.length ? el('div', {class: 'hint'}, 'shares a target with: ' + p.shared_with.join(', ')) : null), el('td', {}, s), el('td', {}, p.method === 'none' ? 'no match' : `${p.method} (${Math.round(p.confidence * 100)}%)`)); })))),
+        !S.data.lines.some(l => l.months) && r.months.length > 1 ? el('div', {style: 'margin-top:10px'}, el('b', {style: 'font-size:.88rem'}, 'Months to add up into the budget'), el('div', {class: 'row'}, ...monthBoxes),
+          el('p', {class: 'hint'}, 'This report has one set of figures, so the budget is the total of the months you tick (for the months the report covers).')) : null,
         el('div', {style: 'margin-top:10px'}, el('button', {class: 'btn', onclick: async () => {
           const confirmed = {}; for (const [k, s] of sel) if (s.value) confirmed[k] = s.value;
           try {
@@ -679,13 +779,15 @@ function viewData() {
               const a = await api('/api/insights/budget/apply-monthly', {method: 'POST', body: {data: S.data, rows: r.rows, confirmed}});
               if (!a.months_filled.length) { toast('No month in that file matches a month in this report. Check the headings (like Aug-26).', true); return; }
               if (S.ws.demo) { await saveDataset((S.ws.title + ' + budget').slice(0, 100), a.data); return; }
-              await api(`/api/insights/datasets/${S.ws.active_id}`, {method: 'PUT', body: {data: a.data}});
-              toast(`Budget loaded for ${a.months_filled.join(', ')}.` + (a.not_months.length ? ` Ignored: ${a.not_months.join(', ')}.` : '')); await loadWorkspace(); location.hash = '#/pl'; return;
+              await api(`/api/insights/datasets/${S.ws.active_id}`, {method: 'PUT', body: {data: a.data, expected_updated_at: S.ws.updated_at}});
+              toast(`Budget loaded for ${a.months_filled.join(', ')}.` + (a.ignored_months && a.ignored_months.length ? ` Not in this report, so ignored: ${a.ignored_months.join(', ')}.` : '') + (a.not_months.length ? ` Not months: ${a.not_months.join(', ')}.` : '')); await loadWorkspace(); location.hash = '#/pl'; return;
             }
-            const a = await api('/api/insights/budget/apply', {method: 'POST', body: {rows: r.rows, lines: S.data.lines, confirmed}});
+            const chosen = monthBoxes.map(b => b.querySelector('input')).filter(i => i.checked).map(i => i.value);
+            if (!chosen.length) { toast('Tick at least one month.', true); return; }
+            const a = await api('/api/insights/budget/apply', {method: 'POST', body: {rows: r.rows, lines: S.data.lines, confirmed, months: chosen}});
             const data = {...S.data, lines: a.lines.map(l => { const {months, ...rest} = l; return rest; }), months: [], period_months: []};
             await saveDataset((S.ws.title + ' + budget').slice(0, 100), data);
-          } catch (e) { toast(e.message, true); } }}, 'Apply the matched budget')));
+          } catch (e) { toast(e.message, true); if (e.status === 409) await loadWorkspace(); } }}, 'Apply the matched budget')));
     }});
     return el('div', {}, el('p', {class: 'muted', style: 'margin-bottom:10px'}, 'Upload your finance team’s budget workbook. We find the month columns and line names, propose which of your lines each row belongs to, and you confirm. For a report built from trial balances the budget is loaded month by month into the current report (months in the file that match months in the report); otherwise the result is saved as a new dataset.'),
       el('button', {class: 'btn', onclick: () => file.click()}, 'Choose an Excel budget…'), file, out);
@@ -709,27 +811,31 @@ const SECTION_LABEL = {income: 'Income', expense: 'Expense', asset: 'Asset', lia
 const DEFAULT_GROUP = {income: 'Revenue', expense: 'Other expenses', asset: 'Current assets', liability: 'Current liabilities', equity: 'Equity', ignore: ''};
 
 function tbPane() {
-  const host = el('div'), st = {parsed: null, mapping: {}, rows: [], period: '', title: '', mode: 'new', q: '', onlyReview: true};
+  const host = el('div'), st = {parsed: null, mapping: {}, rows: [], period: '', title: '', mode: 'new', q: '', onlyReview: true, file: null, strip: true, basis: 'month', fy: Number(store.get('fy_start', S.data.currency === 'INR' ? '4' : '1')), touched: new Set()};
   const groups = [...new Set((S.data.lines || []).map(l => l.group).filter(Boolean)), 'Revenue', 'Other income', 'Cost of sales', 'Employee cost', 'Marketing', 'Premises', 'Technology', 'Admin', 'Finance cost', 'Depreciation', 'Tax', 'Other expenses'].filter((g, i, a) => a.indexOf(g) === i);
   const canAdd = !!(S.data.tb_periods && Object.keys(S.data.tb_periods).length);
-  const needsReview = a => !st.mapping[a.name].section || a.confidence < 0.8;
+  const needsReview = a => !st.mapping[a.name].section || (!st.touched.has(a.name) && a.confidence < 0.8);
+  const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-  async function upload(file) {
-    const fd = new FormData(); fd.append('file', file);
+  async function upload(file, keep) {
+    const fd = new FormData(); fd.append('file', file); fd.append('strip_rollups', st.strip ? 'true' : 'false'); st.file = file;
     host.replaceChildren(loadingBox('Reading ' + file.name + '…'));
-    try { begin(await api('/api/insights/tb/parse', {method: 'POST', form: fd})); } catch (e) { start(); host.prepend(errorBox(e.message)); }
+    try { begin(await api('/api/insights/tb/parse', {method: 'POST', form: fd}), keep); } catch (e) { start(); host.prepend(errorBox(e.message)); }
   }
   async function useSample() {
     try { const r = await fetch('/api/insights/tb/sample?period=Aug-26'); if (!r.ok) throw new Error('HTTP ' + r.status); upload(new File([await r.blob()], 'trial-balance-Aug-26.csv', {type: 'text/csv'})); }
     catch (e) { toast(e.message, true); }
   }
-  function begin(p) {
-    st.parsed = p; st.mapping = {}; st.rows = [];
+  function begin(p, keep) {
+    const was = {period: st.period, mode: st.mode, title: st.title, basis: st.basis};
+    st.parsed = p; st.mapping = {}; st.rows = []; st.touched = new Set();
     for (const a of p.accounts) {                                                       // one row per ledger name (repeated names are placed together)
       if (!st.mapping[a.name]) { st.mapping[a.name] = {section: a.section || '', group: a.group || '', line: a.line}; st.rows.push({...a, debit: Number(a.debit), credit: Number(a.credit)}); }
       else { const r = st.rows.find(x => x.name === a.name); r.debit += Number(a.debit); r.credit += Number(a.credit); }
     }
     st.period = p.period_guess || ''; st.mode = canAdd ? 'add' : 'new'; st.title = canAdd || S.data.tb_periods ? S.ws.title : (S.data.client_name && !S.ws.demo ? S.data.client_name : 'My company');
+    st.basis = p.cumulative_hint && p.cumulative_hint.likely ? 'ytd' : 'month';
+    if (keep) Object.assign(st, was);                                                     // re-reading the same file keeps what was typed, not the ledger choices
     st.onlyReview = st.rows.some(needsReview); drawAll();
   }
 
@@ -747,7 +853,7 @@ function tbPane() {
         el('ul', {class: 'muted', style: 'margin:8px 0 0 20px;font-size:.88rem;line-height:1.7'}, el('li', {}, 'A header row with the account name (Account, Ledger, Particulars …) and either Debit and Credit columns or a single Amount or Balance column.'),
           el('li', {}, 'Optional: an account Code column and a Group or Type column (they help place the ledgers).'),
           el('li', {}, 'Balances may be written 1,200.00 Dr, or in brackets for negatives. Title rows above the table and a Total row below it are fine.'),
-          el('li', {}, 'One file is one month: the movement for that month on income and expense accounts, and the closing balance on the others.'))));
+          el('li', {}, 'One file is one month: the movement for that month on income and expense accounts, and the closing balance on the others. If your system only gives year-to-date figures, say so after uploading and we work out each month.'))));
   }
 
   /* steps 2-4: check, place, build */
@@ -761,7 +867,7 @@ function tbPane() {
       let inc = 0, exp = 0, unplaced = 0, unplacedValue = 0;
       for (const a of st.rows) { const m = st.mapping[a.name], net = a.debit - a.credit;
         if (m.section === 'income') inc += -net; else if (m.section === 'expense') exp += net; else if (!m.section) { unplaced++; unplacedValue += Math.abs(net); } }
-      preview.replaceChildren(el('div', {class: 'kpis', style: 'margin:0'}, kpi('Income', num2(inc), 'preview'), kpi('Expenses', num2(exp), 'preview'), kpi('Profit', num2(inc - exp), 'preview', inc - exp >= 0 ? 'ok' : 'bad'),
+      preview.replaceChildren(el('div', {class: 'kpis', style: 'margin:0'}, kpi('Income', num2(inc), st.basis === 'ytd' ? 'year to date in this file' : 'preview'), kpi('Expenses', num2(exp), st.basis === 'ytd' ? 'year to date in this file' : 'preview'), kpi('Profit', num2(inc - exp), st.basis === 'ytd' ? 'year to date in this file' : 'preview', inc - exp >= 0 ? 'ok' : 'bad'),
         kpi('Not placed', String(unplaced), unplaced ? `${num2(unplacedValue)} left out until placed` : 'every ledger is placed', unplaced ? 'warn' : 'ok')));
     }
     function rows() {
@@ -770,12 +876,12 @@ function tbPane() {
         .sort((x, y) => (needsReview(y) - needsReview(x)) || ((order[st.mapping[x.name].section] ?? 9) - (order[st.mapping[y.name].section] ?? 9)) || x.name.localeCompare(y.name));
       tbody.replaceChildren(...(list.length ? list.map(a => {
         const m = st.mapping[a.name], review = needsReview(a);
-        const sec = el('select', {'aria-label': 'Section for ' + a.name, onchange: e => { m.section = e.target.value; if (m.section && (!m.group || Object.values(DEFAULT_GROUP).includes(m.group))) m.group = DEFAULT_GROUP[m.section]; grp.value = m.group; grp.disabled = !m.section || m.section === 'ignore'; calc(); }},
+        const sec = el('select', {'aria-label': 'Section for ' + a.name, onchange: e => { m.section = e.target.value; st.touched.add(a.name); if (m.section && (!m.group || Object.values(DEFAULT_GROUP).includes(m.group))) m.group = DEFAULT_GROUP[m.section]; grp.value = m.group; grp.disabled = !m.section || m.section === 'ignore'; calc(); }},
           el('option', {value: ''}, '— not placed —'), ...Object.entries(SECTION_LABEL).map(([v, t2]) => el('option', {value: v, selected: m.section === v}, t2)));
         const grp = el('input', {type: 'text', list: 'tb-groups', value: m.group, maxlength: 40, 'aria-label': 'Group for ' + a.name, disabled: !m.section || m.section === 'ignore', oninput: e => { m.group = e.target.value; }});
         return el('tr', {class: review ? 'review' : ''}, el('td', {}, a.name, a.code ? el('span', {class: 'hint'}, '  ' + a.code) : null, a.tb_group ? el('div', {class: 'hint'}, a.tb_group) : null),
           el('td', {class: 'num'}, a.debit ? num2(a.debit) : ''), el('td', {class: 'num'}, a.credit ? num2(a.credit) : ''), el('td', {}, sec), el('td', {}, grp),
-          el('td', {}, m.section ? pill(a.confidence >= 0.8 ? 'ok' : 'warn', a.method === 'saved' ? 'remembered' : a.method === 'tb-type' ? 'from file' : a.method === 'name-rule' ? 'by name' : a.method === 'group-hint' ? 'by group · check' : a.method === 'code' ? 'by code · check' : 'you chose') : pill('fail', 'needs you')));
+          el('td', {}, m.section && a.flag === 'sign' && !st.touched.has(a.name) ? pill('warn', 'check: balance on the unusual side') : m.section ? pill(a.confidence >= 0.8 || st.touched.has(a.name) ? 'ok' : 'warn', st.touched.has(a.name) ? 'you chose' : a.method === 'saved' ? 'remembered' : a.method === 'tb-type' ? 'from file' : a.method === 'name-rule' ? 'by name' : a.method === 'group-hint' ? 'by group · check' : a.method === 'code' ? 'by code · check' : 'you chose') : pill('fail', 'needs you')));
       }) : [el('tr', {}, el('td', {colspan: 6}, stateBox('Nothing to show', st.onlyReview ? 'Every ledger has a confident placement. Untick the filter to see them all.' : 'No ledger matches.'))) ]));
       calc();
     }
@@ -783,12 +889,21 @@ function tbPane() {
     host.replaceChildren(
       el('div', {class: 'banner ' + (t.balanced ? 'ok' : 'warn')}, t.balanced ? el('b', {}, 'Balanced ✓ ') : el('b', {}, 'Does not balance. '),
         `${p.filename}: ${t.accounts} ledgers · debit ${num2(t.debit)} · credit ${num2(t.credit)}` + (t.balanced ? '.' : ` · out by ${num2(Math.abs(Number(t.difference)))}.`)),
+      p.removed_rollups.length || !st.strip || !t.balanced ? el('label', {class: 'inline', style: 'margin:0 0 10px'}, el('input', {type: 'checkbox', checked: st.strip, onchange: e => { st.strip = e.target.checked; upload(st.file, true); }}),
+        'Remove subtotal rows automatically (only when that is what makes the file balance). Re-reads the file; your ledger choices are reset.') : null,
       el('p', {class: 'hint', style: 'margin:-4px 0 10px'}, `Columns used (header on row ${lay.header_row}): ` + Object.entries(lay.headers).map(([k, v]) => `${k} → “${v}”`).join(' · ') + (p.skipped.length ? ` · skipped rows: ${p.skipped.join(', ')}` : '')),
       ...p.warnings.map(w => el('div', {class: 'banner warn'}, w)), ...lay.notes.map(n => el('div', {class: 'banner info'}, n)),
       el('div', {class: 'row', style: 'margin:6px 0 14px;align-items:flex-end'}, el('label', {class: 'f'}, 'Month this file is for', period),
         el('label', {class: 'f grow'}, canAdd && st.mode === 'new' || !canAdd ? 'Report name' : 'Report', title),
         canAdd ? el('div', {class: 'row'}, el('label', {class: 'inline'}, el('input', {type: 'radio', name: 'tbmode', checked: st.mode === 'add', onchange: () => { st.mode = 'add'; st.title = S.ws.title; drawAll(); }}), `Add to “${S.ws.title}”`),
           el('label', {class: 'inline'}, el('input', {type: 'radio', name: 'tbmode', checked: st.mode === 'new', onchange: () => { st.mode = 'new'; st.title = 'My company'; drawAll(); }}), 'Start a new report')) : null),
+      p.cumulative_hint && p.cumulative_hint.likely ? el('div', {class: 'banner info'}, `This file looks like year to date: ${Math.round(p.cumulative_hint.share * 100)}% of the ${p.cumulative_hint.compared} lines that can be compared are at or above ${p.cumulative_hint.against}'s figure. Year to date is selected below; change it if this is a single month.`) : null,
+      el('div', {class: 'row', style: 'margin:0 0 14px;align-items:center'}, el('b', {style: 'font-size:.9rem'}, 'Income and expense figures in this file are'),
+        el('label', {class: 'inline'}, el('input', {type: 'radio', name: 'tbbasis', checked: st.basis === 'month', onchange: () => { st.basis = 'month'; drawAll(); }}), 'for this month only'),
+        el('label', {class: 'inline'}, el('input', {type: 'radio', name: 'tbbasis', checked: st.basis === 'ytd', onchange: () => { st.basis = 'ytd'; drawAll(); }}), 'year to date'),
+        st.basis === 'ytd' ? el('label', {class: 'inline'}, 'Financial year starts in ', el('select', {'aria-label': 'Month the financial year starts in', onchange: e => { st.fy = Number(e.target.value); store.set('fy_start', String(st.fy)); }},
+          MONTH_NAMES.map((n, i) => el('option', {value: i + 1, selected: st.fy === i + 1}, n)))) : null,
+        st.basis === 'ytd' ? el('span', {class: 'hint'}, 'This month = this file less the earlier months of the same year already in the report.') : null),
       el('h3', {style: 'font-size:1rem;margin-bottom:4px'}, 'Where does each ledger go?'),
       el('p', {class: 'muted', style: 'margin-bottom:8px;font-size:.88rem'}, needN ? `${needN} ledger(s) need a decision (shown first). The rest were placed with confidence: change any of them if you disagree. Your choices are remembered for next month.` : 'Every ledger was placed with confidence. Check them, then build.'),
       el('div', {class: 'row', style: 'margin-bottom:8px'}, search, only),
@@ -800,10 +915,14 @@ function tbPane() {
           const btn = ev.currentTarget; if (!st.period.trim()) { toast('Enter the month this file is for, like Aug-26.', true); period.focus(); return; }
           btn.disabled = true; btn.textContent = 'Building…';
           try {
-            const res = await api('/api/insights/tb/build', {method: 'POST', body: {accounts: p.accounts.map(a => ({name: a.name, code: a.code, group: a.tb_group, debit: a.debit, credit: a.credit})), mapping: st.mapping, period: st.period, title: st.title, mode: st.mode}});
-            const s = res.summary; toast(`Built ${res.period}: income ${num2(s.income)}, profit ${num2(s.profit)}` + (s.unmapped ? `. ${s.unmapped} ledger(s) are not placed.` : '.'));
+            const res = await api('/api/insights/tb/build', {method: 'POST', body: {accounts: p.accounts.map(a => ({name: a.name, code: a.code, group: a.tb_group, debit: a.debit, credit: a.credit})), mapping: Object.fromEntries(Object.entries(st.mapping).map(([n, m]) => [n, {section: m.section, group: m.group, line: m.line}])), period: st.period, title: st.title, mode: st.mode,
+              basis: st.basis, fy_start: st.fy, ...(st.mode === 'add' ? {dataset_id: S.ws.active_id, expected_updated_at: S.ws.updated_at} : {})}});
+            const s = res.summary; toast(`Built ${res.period}: income ${num2(s.income)}, profit ${num2(s.period_profit)}` + (s.basis === 'ytd' ? ' for the month (converted from year to date)' : '') + (s.unmapped ? `. ${s.unmapped} ledger(s) are not placed.` : '.'));
             await loadWorkspace(); location.hash = '#/overview';
-          } catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = 'Build the MIS'; }
+          } catch (e) {
+            toast(e.message, true);
+            if (e.status === 409) { await loadWorkspace(); return; }                       // somebody else changed the dataset: reload it, then upload again
+            btn.disabled = false; btn.textContent = 'Build the MIS'; }
         }}, 'Build the MIS'),
         el('button', {class: 'btn sec', onclick: () => { st.parsed = null; start(); }}, 'Choose a different file'),
         el('span', {class: 'hint'}, 'Nothing is saved until you build.')));

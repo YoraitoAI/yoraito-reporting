@@ -332,12 +332,19 @@ def run_analysis(data: dict) -> dict:
                                 "previous_period": max(earlier, key=trial_balance.month_key) if earlier else None, "previous_lines": prev["bs_lines"] if prev and prev.get("bs_lines") else None}
         if prev and prev.get("bs_lines"):
             out["cash_flow"] = {"period": cur_key, "previous_period": out["balance_sheet"]["previous_period"],
-                                **cashflow.indirect_cash_flow(prev["bs_lines"], cur["bs_lines"], cur.get("period_profit", 0), cur.get("depreciation", 0))}
+                                **cashflow.indirect_cash_flow(prev["bs_lines"], cur["bs_lines"], cur.get("period_profit", 0), cur.get("depreciation", 0),
+                                                              _tb_profit(prev), _tb_profit(cur))}
     out["checks"] = checks.run_battery(check_input)
     out["narrative"] = executive_summary.narrative(
         bva, picked or months, data.get("client_name", ""), data.get("symbol", ""), data.get("style", "standard"),
         fx["total"] if fx else None, data.get("cash"))
     return out
+
+
+def _tb_profit(entry: dict) -> Decimal:
+    """The profit a trial balance carried in its own income and expense accounts: its equity total less the equity ledgers."""
+    ledgers = sum((budget.to_decimal(x["amount"]) for x in entry.get("bs_lines", []) if x.get("section") == "equity"), Decimal(0))
+    return budget.to_decimal((entry.get("balance_sheet") or {}).get("equity", 0)) - ledgers
 
 
 @router.get("/api/insights/demo")

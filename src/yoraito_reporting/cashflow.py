@@ -39,8 +39,14 @@ def _delta(prev: list[dict], cur: list[dict], pick) -> Decimal:
     return _total(cur, pick) - _total(prev, pick)
 
 
-def indirect_cash_flow(prev: list[dict], cur: list[dict], profit, depreciation=0) -> dict:
-    """Operating, investing and financing cash flow between two balance sheets, with the actual change in cash beside it."""
+def indirect_cash_flow(prev: list[dict], cur: list[dict], profit, depreciation=0, prev_tb_profit=None, cur_tb_profit=None) -> dict:
+    """Operating, investing and financing cash flow between two balance sheets, with the actual change in cash beside it.
+
+    ``prev_tb_profit`` / ``cur_tb_profit`` are the profit each trial balance carried in its own income and expense accounts (not yet
+    in the equity ledgers). They matter when the trial balances are month by month: last month's profit is then *closed into*
+    reserves in this month's file, which is not new money from the owners and must not be counted as financing. When they are
+    not given the equity ledgers are taken as they are.
+    """
     profit, dep = to_decimal(profit, "profit"), to_decimal(depreciation, "depreciation")
     non_cash_ca = lambda x: x["section"] == "asset" and not is_cash(x) and (x.get("group") or "").lower() not in ("fixed assets",)  # noqa: E731
     fixed = lambda x: x["section"] == "asset" and (x.get("group") or "").lower() == "fixed assets"  # noqa: E731
@@ -53,7 +59,8 @@ def indirect_cash_flow(prev: list[dict], cur: list[dict], profit, depreciation=0
     d_fixed, d_loans, d_equity = _delta(prev, cur, fixed), _delta(prev, cur, loans), _delta(prev, cur, equity)
     operating = profit + dep - d_wc_assets + d_cur_liab
     investing = -(d_fixed + dep)
-    financing = d_loans + d_equity
+    closed = (to_decimal(cur_tb_profit, "profit") - to_decimal(prev_tb_profit, "profit") - profit) if prev_tb_profit is not None and cur_tb_profit is not None else Decimal(0)
+    financing = d_loans + d_equity + closed                         # the closing of earlier profit into reserves is not a cash flow
     net = operating + investing + financing
     actual = _delta(prev, cur, cash)
     rows = [
@@ -64,6 +71,7 @@ def indirect_cash_flow(prev: list[dict], cur: list[dict], profit, depreciation=0
         {"label": "Purchase of fixed assets", "amount": q2(investing), "section": "investing"},
         {"label": "Change in loans", "amount": q2(d_loans), "section": "financing"},
         {"label": "Change in equity (capital, drawings, reserves)", "amount": q2(d_equity), "section": "financing"},
+        *([{"label": "Less: earlier profit moved into reserves (already cash last month)", "amount": q2(closed), "section": "financing"}] if closed else []),
     ]
     return {"rows": rows, "operating": q2(operating), "investing": q2(investing), "financing": q2(financing), "net_change": q2(net),
             "opening_cash": q2(_total(prev, cash)), "closing_cash": q2(_total(cur, cash)), "actual_change": q2(actual), "unexplained": q2(actual - net)}

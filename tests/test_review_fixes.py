@@ -258,6 +258,23 @@ def test_buying_equipment_is_an_investing_outflow():
     assert cf["investing"] == D("-35.00") and cf["unexplained"] == D("0.00") and cf["actual_change"] == D("25.00")
 
 
+def test_last_months_profit_closed_into_reserves_is_not_counted_as_financing():
+    """Month-by-month trial balances: the July profit is in July's income accounts and in August's reserves. It was already cash in July."""
+    prev = bs(100, 50, 200, 30, 100, 150, 40)                      # July: profit 30 still sits in the income and expense accounts
+    cur = bs(160, 60, 190, 40, 100, 150, 70)                       # August: July's 30 now in reserves; August profit 50 in the accounts
+    wrong = indirect_cash_flow(prev, cur, profit=50, depreciation=10)
+    right = indirect_cash_flow(prev, cur, profit=50, depreciation=10, prev_tb_profit=30, cur_tb_profit=50)
+    assert wrong["financing"] == D("30.00") and wrong["unexplained"] == D("-30.00")                 # what happens if the closing is ignored
+    assert right["financing"] == D("0.00") and right["unexplained"] == D("0.00") and right["net_change"] == D("60.00")
+
+
+def test_a_year_to_date_series_needs_no_such_adjustment():
+    prev = bs(100, 50, 200, 30, 100, 150, 70)                       # YTD files: reserves never move inside the year, the accounts carry the YTD profit
+    cur = bs(160, 60, 190, 40, 100, 150, 70)
+    cf = indirect_cash_flow(prev, cur, profit=50, depreciation=10, prev_tb_profit=100, cur_tb_profit=150)   # 100 YTD to 150 YTD = 50 this month
+    assert cf["financing"] == D("0.00") and cf["unexplained"] == D("0.00")
+
+
 def test_an_unbalanced_balance_sheet_shows_its_difference_honestly():
     prev = bs(100, 50, 200, 30, 100, 150, 70)
     cur = bs(160, 60, 190, 40, 100, 150, 70)
@@ -406,3 +423,32 @@ def test_a_review_of_a_flat_dataset_goes_stale_when_its_figures_change(team):
         flat["lines"][0]["months"][flat["months"][-1]]["actual"] = 1
         assert admin.put(f"/api/insights/datasets/{saved['id']}", json={"data": flat}).status_code == 200
         assert admin.post(f"/api/insights/review/{rid}/status", json={}).json()["stale"] is True
+
+
+def test_a_coherent_monthly_series_gives_a_cash_flow_that_reconciles_exactly(client):
+    """Two monthly trial balances written the way a real ledger would: July's profit is closed into reserves in August's file."""
+    mapping = {"Cash at bank": ("asset", "Cash"), "Debtors": ("asset", "Receivables"), "Plant": ("asset", "Fixed assets"), "Creditors": ("liability", "Payables"), "Bank loan": ("liability", "Loans"),
+               "Capital": ("equity", "Capital"), "Reserves": ("equity", "Reserves"), "Sales": ("income", "Revenue"), "Rent": ("expense", "Premises"), "Depreciation": ("expense", "Depreciation")}
+    mp = {n: {"section": s, "group": g, "line": n} for n, (s, g) in mapping.items()}
+
+    def tb(**dr_cr):
+        return [{"name": n, "code": "", "group": "", "debit": str(v[0]), "credit": str(v[1])} for n, v in dr_cr.items()]
+
+    july = tb(**{"Cash at bank": (100, 0), "Debtors": (50, 0), "Plant": (200, 0), "Creditors": (0, 30), "Bank loan": (0, 100), "Capital": (0, 150), "Reserves": (0, 40), "Sales": (0, 130), "Rent": (100, 0)})
+    august = tb(**{"Cash at bank": (160, 0), "Debtors": (60, 0), "Plant": (190, 0), "Creditors": (0, 40), "Bank loan": (0, 100), "Capital": (0, 150), "Reserves": (0, 70), "Sales": (0, 140), "Rent": (80, 0), "Depreciation": (10, 0)})
+    assert client.post("/api/insights/tb/build", json={"accounts": july, "mapping": mp, "period": "Jul-26", "title": "Coherent Ltd"}).status_code == 201
+    assert client.post("/api/insights/tb/build", json={"accounts": august, "mapping": mp, "period": "Aug-26", "title": "Coherent Ltd", "mode": "add"}).status_code == 201
+    data = client.get("/api/insights/workspace").json()["data"]
+    res = client.post("/api/insights/analyze", json={**data, "period_months": ["Aug-26"]}).json()
+    cf = res["cash_flow"]
+    assert (cf["operating"], cf["investing"], cf["financing"], cf["net_change"]) == ("60.00", "0.00", "0.00", "60.00")
+    assert cf["opening_cash"] == "100.00" and cf["closing_cash"] == "160.00" and cf["unexplained"] == "0.00"
+    assert res["checks"]["gate_open"] is True
+
+
+def test_every_cash_flow_section_adds_up_on_screen():
+    prev, cur = bs(100, 50, 200, 30, 100, 150, 40), bs(160, 60, 190, 40, 100, 150, 70)
+    cf = indirect_cash_flow(prev, cur, profit=50, depreciation=10, prev_tb_profit=30, cur_tb_profit=50)
+    for section in ("operating", "investing", "financing"):
+        assert sum((r["amount"] for r in cf["rows"] if r["section"] == section), D(0)) == cf[section]
+    assert any("moved into reserves" in r["label"] for r in cf["rows"])
