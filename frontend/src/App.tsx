@@ -6,6 +6,8 @@ interface Kpi { code: string; name: string; formula: string; category: string; }
 interface LineageRow { kpi_id: string; period: string; source_id: string; source_type: string; source_system?: string; }
 interface ContentItem { id: string; type: string; name: string; description?: string; }
 
+const TABS = ['dashboard', 'reports', 'editor', 'consolidation', 'insights', 'ai'];
+
 export default function App() {
   const [kpis, setKpis] = useState<Kpi[]>([]);
   const [status, setStatus] = useState('loading');
@@ -27,7 +29,10 @@ export default function App() {
   const [contentFilter, setContentFilter] = useState('');
   const [contentPage, setContentPage] = useState(0);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const [previewMode, setPreviewMode] = useState(false);
+  const [consolidationData, setConsolidationData] = useState<any>(null);
+  const [insightsData, setInsightsData] = useState<any>(null);
+  const [divisionalData, setDivisionalData] = useState<any>(null);
+  const [goalseekData, setGoalseekData] = useState<any>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -106,6 +111,9 @@ export default function App() {
     else if (kind === 'profitability') { url = '/api/profitability'; body = { values: { revenue: 100, cogs: 40, operating_expenses: 20 } }; }
     else if (kind === 'insights') { url = '/api/insights'; body = { entities: { A: { revenue: 100 }, B: { revenue: 200 } }, metrics: ['revenue'] }; }
     else if (kind === 'templates') { url = '/api/templates'; body = {}; }
+    else if (kind === 'three_way') { url = '/api/forecast/three_way'; body = { values: { revenue: 100, cogs: 40, operating_expenses: 20 }, periods: 3 }; }
+    else if (kind === 'divisional') { url = '/api/divisional'; body = { rows: [{ department: 'Sales', revenue: 100, expenses: 40 }, { department: 'Eng', revenue: 80, expenses: 60 }], dimension: 'department' }; }
+    else if (kind === 'goalseek') { url = '/api/goalseek'; body = { target: 1000, current: 800, driver: 'revenue', sensitivity: 0.5 }; }
     const r = body ? await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) : await fetch(url);
     const d = await r.json();
     setReportData({ kind, data: d });
@@ -113,37 +121,10 @@ export default function App() {
 
   const addSection = (contentId: string) => setReportSections(prev => [...prev, contentId]);
   const removeSection = (idx: number) => setReportSections(prev => prev.filter((_, i) => i !== idx));
-
-  const moveUp = (idx: number) => {
-    if (idx === 0) return;
-    setReportSections(prev => {
-      const arr = [...prev];
-      [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
-      return arr;
-    });
-  };
-
-  const moveDown = (idx: number) => {
-    setReportSections(prev => {
-      if (idx >= prev.length - 1) return prev;
-      const arr = [...prev];
-      [arr[idx], arr[idx + 1]] = [arr[idx + 1], arr[idx]];
-      return arr;
-    });
-  };
-
+  const moveUp = (idx: number) => { if (idx === 0) return; setReportSections(prev => { const arr = [...prev]; [arr[idx-1], arr[idx]] = [arr[idx], arr[idx-1]]; return arr; }); };
+  const moveDown = (idx: number) => { setReportSections(prev => { if (idx >= prev.length - 1) return prev; const arr = [...prev]; [arr[idx], arr[idx+1]] = [arr[idx+1], arr[idx]]; return arr; }); };
   const onDragStart = (idx: number) => setDragIdx(idx);
-  const onDragOver = (e: React.DragEvent, idx: number) => {
-    e.preventDefault();
-    if (dragIdx === null || dragIdx === idx) return;
-    setReportSections(prev => {
-      const arr = [...prev];
-      const [moved] = arr.splice(dragIdx, 1);
-      arr.splice(idx, 0, moved);
-      setDragIdx(idx);
-      return arr;
-    });
-  };
+  const onDragOver = (e: React.DragEvent, idx: number) => { e.preventDefault(); if (dragIdx === null || dragIdx === idx) return; setReportSections(prev => { const arr = [...prev]; const [moved] = arr.splice(dragIdx, 1); arr.splice(idx, 0, moved); setDragIdx(idx); return arr; }); };
   const onDragEnd = () => setDragIdx(null);
 
   const saveReport = async () => {
@@ -172,18 +153,16 @@ export default function App() {
 
   const filteredContent = contentLib.filter(c => !contentFilter || c.name.toLowerCase().includes(contentFilter.toLowerCase()) || c.type.includes(contentFilter.toLowerCase()));
 
+  const tabs = ['dashboard', 'reports', 'editor', 'consolidation', 'insights', 'ai'];
+
   return (
-    <AppShell title="yoraito-reporting" nav={[
-      { label: 'Dashboard', href: '#', active: tab === 'dashboard' },
-      { label: 'Reports', href: '#', active: tab === 'reports' },
-      { label: 'Editor', href: '#', active: tab === 'editor' },
-      { label: 'AI', href: '#', active: tab === 'ai' },
-    ]} actions={<span>{status}</span>}>
+    <AppShell title="yoraito-reporting" nav={tabs.map(t => ({ label: t.charAt(0).toUpperCase() + t.slice(1), href: '#', active: tab === t }))} actions={<span>{status}</span>}>
       <div style={{ display: 'flex', gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
-        <button onClick={() => setTab('dashboard')} style={{ padding: '4px 12px' }}>Dashboard</button>
-        <button onClick={() => setTab('reports')} style={{ padding: '4px 12px' }}>Reports</button>
-        <button onClick={() => setTab('editor')} style={{ padding: '4px 12px' }}>Report Editor</button>
-        <button onClick={() => setTab('ai')} style={{ padding: '4px 12px' }}>AI</button>
+        {tabs.map(t => (
+          <button key={t} onClick={() => setTab(t)} style={{ padding: '4px 12px', fontWeight: tab === t ? 'bold' : 'normal' }}>
+            {t.charAt(0).toUpperCase() + t.slice(1)}
+          </button>
+        ))}
       </div>
 
       {tab === 'dashboard' && (
@@ -228,6 +207,9 @@ export default function App() {
             <button onClick={() => loadReport('profitability')} style={{ padding: '6px 12px' }}>Profitability</button>
             <button onClick={() => loadReport('insights')} style={{ padding: '6px 12px' }}>Insights</button>
             <button onClick={() => loadReport('templates')} style={{ padding: '6px 12px' }}>Templates</button>
+            <button onClick={() => loadReport('three_way')} style={{ padding: '6px 12px' }}>Three-Way Forecast</button>
+            <button onClick={() => loadReport('divisional')} style={{ padding: '6px 12px' }}>Divisional</button>
+            <button onClick={() => loadReport('goalseek')} style={{ padding: '6px 12px' }}>Goalseek</button>
           </div>
           {reportData && (
             <pre style={{ padding: 12, border: '1px solid #334', borderRadius: 8, fontSize: 12, overflow: 'auto', maxHeight: 400 }}>
@@ -317,6 +299,26 @@ export default function App() {
             <button onClick={runAiQuery} style={{ padding: '6px 12px' }}>AI Query</button>
           </div>
           {aiAnswer && <pre style={{ marginBottom: 12, padding: 12, border: '1px solid #334', borderRadius: 8, fontSize: 12, overflow: 'auto', maxHeight: 300 }}>{aiAnswer}</pre>}
+        </>
+      )}
+
+      {tab === 'consolidation' && (
+        <>
+          <h1 style={{ fontSize: 20, marginBottom: 12 }}>Consolidation</h1>
+          <p style={{ color: '#999' }}>Multi-entity consolidation (core consolidation engine wired).</p>
+          <button onClick={async () => { const r = await fetch('/api/consolidation/groups'); setMsg(JSON.stringify(await r.json())); }} style={{ padding: '6px 12px' }}>List Groups</button>
+          <button onClick={async () => { const r = await fetch('/api/consolidation/chart'); setMsg(JSON.stringify(await r.json()).slice(0, 200)); }} style={{ padding: '6px 12px' }}>Standard Chart</button>
+          {msg && <div style={{ marginTop: 12, color: '#4ade80' }}>{msg}</div>}
+        </>
+      )}
+
+      {tab === 'insights' && (
+        <>
+          <h1 style={{ fontSize: 20, marginBottom: 12 }}>Insights Dashboard</h1>
+          <button onClick={async () => { const r = await fetch('/api/insights', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entities: { A: { revenue: 100 }, B: { revenue: 200 } }, metrics: ['revenue'] }) }); setMsg(JSON.stringify(await r.json())); }} style={{ padding: '6px 12px' }}>Portfolio Summary</button>
+          <button onClick={async () => { const r = await fetch('/api/benchmark', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entities: { A: { revenue: 100 }, B: { revenue: 200 } }, metric: 'revenue' }) }); setMsg(JSON.stringify(await r.json())); }} style={{ padding: '6px 12px' }}>Benchmark</button>
+          <button onClick={async () => { const r = await fetch('/api/templates'); setMsg(JSON.stringify(await r.json()).slice(0, 300)); }} style={{ padding: '6px 12px' }}>Templates</button>
+          {msg && <div style={{ marginTop: 12, color: '#4ade80', whiteSpace: 'pre-wrap', fontSize: 12 }}>{msg}</div>}
         </>
       )}
     </AppShell>
