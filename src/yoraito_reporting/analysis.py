@@ -87,3 +87,40 @@ def quarter_total(lines: Iterable[dict], quarter_months: list[str]) -> dict:
         else:
             expenses += value
     return {"months": quarter_months, "lines": per_line, "income": q2(income), "expenses": q2(expenses), "net": q2(income - expenses)}
+
+
+def monthly_trend(lines: Iterable[dict], months: list[str]) -> list[dict]:
+    """Income, expenses and net profit per month, actual and budget, for a trend chart.
+
+    ``lines`` carry ``"months": {"Jun-26": {"actual": .., "budget": ..}}``; months a line has no figure for count as zero.
+    """
+    lines = [ln for ln in lines if ln.get("months")]
+    out = []
+    for m in months:
+        inc_a = inc_b = exp_a = exp_b = Decimal(0)
+        for ln in lines:
+            cell = ln["months"].get(m) or {}
+            a, b = to_decimal(cell.get("actual")), to_decimal(cell.get("budget"))
+            if _section_of(ln) == INCOME:
+                inc_a, inc_b = inc_a + a, inc_b + b
+            else:
+                exp_a, exp_b = exp_a + a, exp_b + b
+        out.append({"month": m, "income_actual": q2(inc_a), "income_budget": q2(inc_b), "expenses_actual": q2(exp_a),
+                    "expenses_budget": q2(exp_b), "net_actual": q2(inc_a - exp_a), "net_budget": q2(inc_b - exp_b)})
+    return out
+
+
+def line_months(lines: Iterable[dict], months: list[str]) -> dict[str, list[dict]]:
+    """Month-by-month actual, budget and variance for every line that has monthly figures (for the line drill-down)."""
+    out = {}
+    for ln in lines:
+        if not ln.get("months"):
+            continue
+        section = _section_of(ln)
+        rows = []
+        for m in months:
+            cell = ln["months"].get(m) or {}
+            a, b = to_decimal(cell.get("actual")), to_decimal(cell.get("budget"))
+            rows.append({"month": m, "actual": q2(a), "budget": q2(b), "variance": q2(a - b), "profit_impact": q2(profit_impact(section, a - b))})
+        out[ln.get("line", "")] = rows
+    return out

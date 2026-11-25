@@ -1,6 +1,16 @@
-"""HTTP API and page for budget analysis, reliability checks, MIS export and review/sign-off.
+"""HTTP API and single-page app for budget analysis, reliability checks, MIS export, review/sign-off and user management.
 
-Kept in its own router (mounted by ``web/app.py``) so it carries no dependency on ``yoraito_core`` and can be tested alone.
+Mounted by ``web/app.py`` (page at ``/insights``) and kept in its own router so it has no dependency on ``yoraito_core``.
+
+Security model (modelled on reedai's login):
+
+* every ``/api/insights`` and user-management endpoint needs a session, sent as an ``HttpOnly`` ``SameSite=Lax`` cookie that
+  holds only a random token (the role is looked up server-side on each request, so changes and revocation take effect at once);
+* role-based permissions (see ``auth.py``): viewers read, preparers edit data and submit, approvers decide, admins manage users;
+* state-changing requests are refused when a browser ``Origin`` header names a different host (cross-site request forgery);
+* repeated failed sign-ins lock that user/client pair out for five minutes;
+* the person acting on a review is always the signed-in user, never a typed name.
+
 Every number is computed by deterministic ``Decimal`` code; amounts leave this API as strings so no precision is lost.
 """
 
@@ -12,30 +22,92 @@ import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from yoraito_reporting import analysis, budget, checks, executive_summary, mis_report, revenue_fx
+from yoraito_reporting import analysis, auth, budget, checks, executive_summary, mis_report, revenue_fx
+from yoraito_reporting.datasets import DatasetError, DatasetStore
 from yoraito_reporting.events import EventLog
 from yoraito_reporting.review import ReviewError, ReviewStore, data_hash
 
 router = APIRouter()
-_static = Path(__file__).parent / "static"
+_static = Path(__file__).parent / "static" / "insights"
 _RID = re.compile(r"^[\w.:\-]{1,128}$")
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+COOKIE = "yoraito_session"
 MAX_UPLOAD = 20 * 1024 * 1024
+_SAFE = ("GET", "HEAD", "OPTIONS")
 
 
-def _json(obj: Any) -> JSONResponse:
-    return JSONResponse(content=json.loads(json.dumps(obj, default=str)))
+# -- plumbing -----------------------------------------------------------------------------------------------------
+
+def data_folder() -> Path:
+    """Where accounts, datasets and the review log live (``YORAITO_REPORTING_HOME`` or the app's data folder)."""
+    env = os.environ.get("YORAITO_REPORTING_HOME")
+    if env:
+        root = Path(env)
+    else:
+        try:
+            from yoraito_reporting.paths import data_root
+            root = data_root()
+        except Exception:                      # yoraito_core not installed: fall back to a folder in the user's home
+            root = Path.home() / ".yoraito" / "reporting"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _auth() -> auth.Auth:
+    return auth.get_auth(data_folder())
+
+
+def _datasets() -> DatasetStore:
+    return DatasetStore(data_folder())
+
+
+def _review_store() -> ReviewStore:
+    return ReviewStore(EventLog(data_folder() / "reviews.jsonl"))
+
+
+def _json(obj: Any, status: int = 200) -> JSONResponse:
+    return JSONResponse(content=json.loads(json.dumps(obj, default=str)), status_code=status)
 
 
 def _bad(exc: Exception, code: int = 422) -> HTTPException:
     return HTTPException(status_code=code, detail=str(exc))
 
 
-# -- demo data ---------------------------------------------------------------------------------------------------
+def _check_origin(request: Request) -> None:
+    """Refuse a state-changing request that a page on another site made with the user's cookie."""
+    origin = request.headers.get("origin")
+    if origin and urlparse(origin).netloc != request.headers.get("host"):
+        raise HTTPException(status_code=403, detail="Cross-site request refused.")
+
+
+def require(permission: str = "view"):
+    def dependency(request: Request) -> dict:
+        user = _auth().sessions.resolve(request.cookies.get(COOKIE))
+        if not user:
+            raise HTTPException(status_code=401, detail="Sign in to continue.")
+        if request.method not in _SAFE:
+            _check_origin(request)
+        if not auth.can(user["role"], permission):
+            raise HTTPException(status_code=403, detail=f"Your role ({user['role']}) is not allowed to do this.")
+        return user
+    return dependency
+
+
+def _set_session(resp: Response, request: Request, token: str) -> None:
+    resp.set_cookie(COOKIE, token, max_age=auth.SESSION_TTL, httponly=True, samesite="lax", secure=request.url.scheme == "https", path="/")
+
+
+def _me(user: dict | None, configured: bool) -> dict:
+    return {"configured": configured, "authenticated": bool(user),
+            "user": {"username": user["username"], "role": user["role"], "permissions": auth.permissions_for(user["role"])} if user else None}
+
+
+# -- sample data --------------------------------------------------------------------------------------------------
 
 _MONTHS = ["Jun-26", "Jul-26", "Aug-26"]
 
@@ -76,13 +148,102 @@ def demo_data(broken: bool = False) -> dict:
     }
 
 
-@router.get("/api/insights/demo")
-def api_demo(broken: bool = False):
-    """Sample report data. ``broken=true`` makes the trial balance unbalanced so the sign-off gate closes."""
-    return _json(demo_data(broken))
+# -- sign-in ------------------------------------------------------------------------------------------------------
+
+@router.get("/api/auth/me")
+def api_me(request: Request):
+    """Who is signed in, and whether any account exists at all (the login page needs both)."""
+    a = _auth()
+    return _json(_me(a.sessions.resolve(request.cookies.get(COOKIE)), a.users.configured()))
 
 
-# -- analysis ----------------------------------------------------------------------------------------------------
+@router.post("/api/auth/login")
+def api_login(request: Request, body: dict):
+    _check_origin(request)
+    a = _auth()
+    username = str(body.get("username", "")).strip()
+    password = str(body.get("password", ""))
+    if not a.users.configured():
+        raise HTTPException(status_code=503, detail="No account is set up yet. Start the server with YORAITO_ADMIN_PASSWORD set, "
+                                                    "or run: python -m yoraito_reporting.auth create-user NAME --role admin")
+    key = f"{request.client.host if request.client else '?'}|{username.lower()}"
+    wait = a.throttle.blocked_for(key)
+    if wait:
+        raise HTTPException(status_code=429, detail=f"Too many failed attempts. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
+    user = a.users.authenticate(username, password)
+    if not user:
+        a.throttle.failure(key)
+        raise HTTPException(status_code=401, detail="Wrong username or password.")     # the same message whichever was wrong
+    a.throttle.clear(key)
+    resp = _json(_me(user, True))                         # the cookie must be set on the response we actually return
+    _set_session(resp, request, a.sessions.create(user["username"]))
+    return resp
+
+
+@router.post("/api/auth/logout")
+def api_logout(request: Request):
+    _check_origin(request)
+    _auth().sessions.revoke(request.cookies.get(COOKIE))
+    resp = _json({"ok": True})
+    resp.delete_cookie(COOKIE, path="/")
+    return resp
+
+
+@router.post("/api/auth/password")
+def api_change_password(request: Request, body: dict, user: dict = Depends(require("view"))):
+    a = _auth()
+    if not a.users.authenticate(user["username"], str(body.get("current", ""))):
+        raise HTTPException(status_code=400, detail="Your current password is not right.")
+    try:
+        a.users.update(user["username"], password=str(body.get("new", "")))
+    except auth.AuthError as exc:
+        raise _bad(exc, 400) from None
+    a.sessions.revoke_user(user["username"])                       # every other device is signed out; this one gets a fresh session
+    resp = _json({"ok": True})
+    _set_session(resp, request, a.sessions.create(user["username"]))
+    return resp
+
+
+@router.get("/api/auth/users")
+def api_users(user: dict = Depends(require("users"))):
+    return _json({"users": _auth().users.list(), "roles": auth.ROLES})
+
+
+@router.post("/api/auth/users")
+def api_create_user(body: dict, user: dict = Depends(require("users"))):
+    try:
+        return _json(_auth().users.create(body.get("username", ""), str(body.get("password", "")), body.get("role", "viewer")), 201)
+    except auth.AuthError as exc:
+        raise _bad(exc, 400) from None
+
+
+@router.patch("/api/auth/users/{username}")
+def api_update_user(username: str, body: dict, user: dict = Depends(require("users"))):
+    a = _auth()
+    if username.lower() == user["username"].lower() and (body.get("disabled") or body.get("role", "admin") != "admin"):
+        raise HTTPException(status_code=400, detail="You cannot disable or demote your own account.")
+    try:
+        res = a.users.update(username, role=body.get("role"), disabled=body.get("disabled"), password=body.get("password"))
+    except auth.AuthError as exc:
+        raise _bad(exc, 400) from None
+    if body.get("role") or body.get("disabled") or body.get("password"):
+        a.sessions.revoke_user(username)
+    return _json(res)
+
+
+@router.delete("/api/auth/users/{username}")
+def api_delete_user(username: str, user: dict = Depends(require("users"))):
+    if username.lower() == user["username"].lower():
+        raise HTTPException(status_code=400, detail="You cannot delete your own account.")
+    try:
+        _auth().users.delete(username)
+    except auth.AuthError as exc:
+        raise _bad(exc, 400) from None
+    _auth().sessions.revoke_user(username)
+    return {"ok": True}
+
+
+# -- analysis -----------------------------------------------------------------------------------------------------
 
 def run_analysis(data: dict) -> dict:
     """Everything derived from one report's data: budget vs actual, drivers, ratios, FX split, checks and the narrative."""
@@ -119,6 +280,8 @@ def run_analysis(data: dict) -> dict:
         income_total = bva["income"]["actual"] or Decimal(0)
         check_input.update(series=series, months=months, spike_floor=data.get("spike_floor", income_total * Decimal("0.005")))
     out["mom"] = analysis.mom_deltas(series, months) if series and months else []
+    out["trend"] = analysis.monthly_trend(lines, months) if months else []
+    out["line_months"] = analysis.line_months(lines, months) if months else {}
     out["checks"] = checks.run_battery(check_input)
     out["narrative"] = executive_summary.narrative(
         bva, picked or months, data.get("client_name", ""), data.get("symbol", ""), data.get("style", "standard"),
@@ -126,8 +289,14 @@ def run_analysis(data: dict) -> dict:
     return out
 
 
+@router.get("/api/insights/demo")
+def api_demo(broken: bool = False, user: dict = Depends(require("view"))):
+    """Sample report data. ``broken=true`` makes the trial balance unbalanced so the sign-off gate closes."""
+    return _json(demo_data(broken))
+
+
 @router.post("/api/insights/analyze")
-def api_analyze(body: dict):
+def api_analyze(body: dict, user: dict = Depends(require("view"))):
     try:
         return _json(run_analysis(body))
     except (ValueError, KeyError, TypeError) as exc:
@@ -135,7 +304,7 @@ def api_analyze(body: dict):
 
 
 @router.post("/api/insights/report/mis")
-def api_mis(body: dict):
+def api_mis(body: dict, user: dict = Depends(require("view"))):
     try:
         res = run_analysis(body)
         xlsx = mis_report.build_mis_report(body.get("title", "Management accounts"), res["bva"],
@@ -147,10 +316,79 @@ def api_mis(body: dict):
     return Response(content=xlsx, media_type=_XLSX, headers={"Content-Disposition": 'attachment; filename="mis-report.xlsx"'})
 
 
-# -- budget files ------------------------------------------------------------------------------------------------
+# -- saved datasets -----------------------------------------------------------------------------------------------
+
+def _validated(data: Any) -> dict:
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=422, detail="data must be an object")
+    try:
+        run_analysis(data)                               # refuse to save something the app cannot analyse
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _bad(exc) from None
+    return data
+
+
+@router.get("/api/insights/workspace")
+def api_workspace(user: dict = Depends(require("view"))):
+    """What the app needs on opening: who you are, the saved datasets, and the active one (seeding the sample the first time)."""
+    store = _datasets()
+    active = store.ensure_seeded(demo_data)
+    rec = store.get(active)
+    return _json({"user": _me(user, True)["user"], "datasets": store.list(), "active_id": active, "title": rec["title"],
+                  "demo": rec.get("demo", False), "data": rec["data"]})
+
+
+@router.get("/api/insights/datasets/{dataset_id}")
+def api_dataset_get(dataset_id: str, user: dict = Depends(require("view"))):
+    try:
+        return _json(_datasets().get(dataset_id))
+    except DatasetError as exc:
+        raise _bad(exc, 404) from None
+
+
+@router.post("/api/insights/datasets")
+def api_dataset_create(body: dict, user: dict = Depends(require("edit"))):
+    data = _validated(body.get("data"))
+    title = str(body.get("title") or data.get("title") or "Untitled").strip()[:120]
+    rec = _datasets().create(title, data)
+    if body.get("activate", True):
+        _datasets().activate(rec["id"])
+    return _json({"id": rec["id"], "title": rec["title"]}, 201)
+
+
+@router.put("/api/insights/datasets/{dataset_id}")
+def api_dataset_save(dataset_id: str, body: dict, user: dict = Depends(require("edit"))):
+    data = _validated(body.get("data"))
+    try:
+        _datasets().get(dataset_id)
+        rec = _datasets().save(dataset_id, data, title=body.get("title"))
+    except DatasetError as exc:
+        raise _bad(exc, 404) from None
+    return _json({"id": rec["id"], "title": rec["title"]})
+
+
+@router.post("/api/insights/datasets/{dataset_id}/activate")
+def api_dataset_activate(dataset_id: str, user: dict = Depends(require("edit"))):
+    try:
+        _datasets().activate(dataset_id)
+    except DatasetError as exc:
+        raise _bad(exc, 404) from None
+    return {"ok": True}
+
+
+@router.delete("/api/insights/datasets/{dataset_id}")
+def api_dataset_delete(dataset_id: str, user: dict = Depends(require("edit"))):
+    try:
+        _datasets().delete(dataset_id)
+    except DatasetError as exc:
+        raise _bad(exc, 400) from None
+    return {"ok": True}
+
+
+# -- budget files -------------------------------------------------------------------------------------------------
 
 @router.post("/api/insights/budget/upload")
-async def api_budget_upload(file: UploadFile = File(...), actual_names: str = Form("[]")):
+async def api_budget_upload(file: UploadFile = File(...), actual_names: str = Form("[]"), user: dict = Depends(require("edit"))):
     """Read a budget workbook and propose which of your lines each budget row belongs to (nothing is saved)."""
     raw = await file.read(MAX_UPLOAD + 1)
     if len(raw) > MAX_UPLOAD:
@@ -172,7 +410,7 @@ async def api_budget_upload(file: UploadFile = File(...), actual_names: str = Fo
 
 
 @router.post("/api/insights/budget/apply")
-def api_budget_apply(body: dict):
+def api_budget_apply(body: dict, user: dict = Depends(require("edit"))):
     """Apply the matches a person confirmed: returns the lines with their ``budget`` filled in."""
     try:
         rows = [{"line": r["line"], "amounts": {m: budget.to_decimal(v) for m, v in r["amounts"].items()}} for r in body["rows"]]
@@ -182,20 +420,7 @@ def api_budget_apply(body: dict):
     return _json({"lines": lines})
 
 
-# -- review and sign-off -----------------------------------------------------------------------------------------
-
-def _review_store() -> ReviewStore:
-    home = os.environ.get("YORAITO_REPORTING_HOME")
-    if home:
-        root = Path(home)
-    else:
-        try:
-            from yoraito_reporting.paths import data_root
-            root = data_root()
-        except Exception:                      # yoraito_core not installed: fall back to a folder in the user's home
-            root = Path.home() / ".yoraito" / "reporting"
-    return ReviewStore(EventLog(root / "reviews.jsonl"))
-
+# -- review and sign-off ------------------------------------------------------------------------------------------
 
 def _rid(report_id: str) -> str:
     if not _RID.match(report_id):
@@ -213,31 +438,38 @@ def _fingerprint(data: dict | None) -> str | None:
 
 
 @router.get("/api/insights/review/{report_id}")
-def api_review_get(report_id: str):
+def api_review_get(report_id: str, user: dict = Depends(require("view"))):
     return _json(_review_store().status(_rid(report_id)))
 
 
 @router.post("/api/insights/review/{report_id}/status")
-def api_review_status(report_id: str, body: dict):
+def api_review_status(report_id: str, body: dict, user: dict = Depends(require("view"))):
     """Status, marked stale if ``data`` differs from what was approved."""
     return _json(_review_store().status(_rid(report_id), _fingerprint(body.get("data"))))
 
 
 @router.post("/api/insights/review/{report_id}/comment")
-def api_review_comment(report_id: str, body: dict):
+def api_review_comment(report_id: str, body: dict, user: dict = Depends(require("comment"))):
     try:
-        _review_store().comment(_rid(report_id), body.get("actor", ""), body.get("text", ""), body.get("line"))
+        _review_store().comment(_rid(report_id), user["username"], body.get("text", ""), body.get("line"))
     except ReviewError as exc:
         raise _bad(exc, 400) from None
     return _json(_review_store().status(_rid(report_id), _fingerprint(body.get("data"))))
 
 
+_ACTION_PERMISSION = {"submit": "submit", "approve": "decide", "reject": "decide", "reopen": "decide"}
+
+
 @router.post("/api/insights/review/{report_id}/{action}")
-def api_review_act(report_id: str, action: str, body: dict):
+def api_review_act(report_id: str, action: str, request: Request, body: dict):
+    permission = _ACTION_PERMISSION.get(action)
+    if permission is None:
+        raise HTTPException(status_code=400, detail=f"Unknown action {action!r}. Use submit, approve, reject or reopen.")
+    user = require(permission)(request)
     data = body.get("data")
     try:
         battery = run_analysis(data)["checks"] if data else None        # the same checks the user saw on screen
-        res = _review_store().act(_rid(report_id), action, body.get("actor", ""), body.get("comment", ""), _fingerprint(data), battery)
+        res = _review_store().act(_rid(report_id), action, user["username"], body.get("comment", ""), _fingerprint(data), battery)
     except ReviewError as exc:
         raise _bad(exc, 400) from None
     except (ValueError, KeyError, TypeError) as exc:
@@ -245,9 +477,25 @@ def api_review_act(report_id: str, action: str, body: dict):
     return _json(res)
 
 
+# -- the app itself (public: it has to load to show the sign-in screen; every API above needs a session) ------------
+
+def _asset(name: str, media: str) -> Response:
+    path = _static / name
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="not found")
+    return Response(path.read_text(encoding="utf-8"), media_type=media, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/insights", response_class=HTMLResponse)
 def insights_page():
-    page = _static / "insights.html"
-    if not page.exists():
-        return HTMLResponse("<h1>insights page not found</h1>", status_code=404)
-    return HTMLResponse(page.read_text(encoding="utf-8"))
+    return _asset("index.html", "text/html; charset=utf-8")
+
+
+@router.get("/insights/app.js")
+def insights_js():
+    return _asset("app.js", "application/javascript; charset=utf-8")
+
+
+@router.get("/insights/app.css")
+def insights_css():
+    return _asset("app.css", "text/css; charset=utf-8")

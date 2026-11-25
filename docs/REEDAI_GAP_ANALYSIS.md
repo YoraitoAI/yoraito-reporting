@@ -15,7 +15,10 @@ module's *title* but implement a fraction of it.
 | `executive_summary.py` | Summary from KPIs; deterministic fallback when no LLM | fixed list of lines | `executive_summary.narrative()`: says if each variance is good or bad for profit, names the biggest drag and help, flags unbudgeted lines. Same input, same text |
 | `builder.py` | The MIS workbook the team actually sends | `mis_builder` dumps rows into sheets | `mis_report.py`: Summary, P&L with **live formulas**, Drivers, % of revenue, FX, Checks |
 | `review.py`, `comments.py` | Approve/reject/comment with audit trail | `service.py` has draft/publish only | `review.py`: submit/approve/reject/reopen, comments, four-eyes flag, critical gate, stale approval detection, in a hash-chained log |
-| `Overview.jsx`, `Checks.jsx`, `Review.jsx` | KPI cards, variance bars, check list, review screen | dashboard only | `/insights` page |
+| `Overview.jsx`, `Checks.jsx`, `Review.jsx`, `ProfitLoss.jsx`, `LineDetail.jsx` | KPI cards, variance bars, check list, review screen, P&L with line drill-down | dashboard only | the `/insights` app: Overview, P&L with a line drill-down drawer, Analysis, Checks, Reports, Review |
+| `App.jsx`, `Sidebar.jsx`, `Topbar.jsx` | App shell: collapsible sidebar with icons filtered by role, period picker, units dropdown, loading/error/empty states | none | the same shell: sidebar, period and units in the top bar, role-aware navigation |
+| `auth.py`, `LoginScreen.jsx`, `AuthContext.jsx`, `AdminUsers.jsx` | Login gate, PBKDF2 hashes, server-side sessions, roles, user admin, expired-session handling | no login | `auth.py` + login screen + Users and My account pages (admin / approver / preparer / viewer) |
+| `DataView.jsx`, `budget.py` upload | Upload data and a budget workbook; propose-then-confirm matching | none | Data page: saved datasets (sample seeded), CSV upload, paste JSON, Excel budget import |
 
 ## Deliberately NOT brought over
 
@@ -33,7 +36,7 @@ and email-approval links. They belong to reedai's close and payables products (t
   profit-after-tax that does not tie out, or more than 30% of accounts unmapped.
 * **An approval does not outlive its numbers.** A decision records a hash of the data; if the data later differs the report
   shows as pending again and says why.
-* There are no user accounts, so a reviewer name is whatever is typed. The page and the docs say so.
+* **Sign-in and roles**: the person acting on a review is the signed-in user, never a typed name. Approving needs the approver (or admin) role; submitting needs preparer (or admin).
 
 ## Not done / not verified
 
@@ -42,6 +45,9 @@ and email-approval links. They belong to reedai's close and payables products (t
   new `tests/test_budget.py`, `test_analysis_fx_checks.py`, `test_review_and_mis.py`, `test_insights_api.py`) and the real
   `web/app.py` was booted against a throwaway stub of `yoraito_core` to confirm the router is mounted. Run the full suite
   with `yoraito-core` checked out as a sibling before merging.
-* The new screens are a separate page at `/insights`, not tabs in the React app, for the reason above.
+* The new screens are a separate app at `/insights`, not tabs in the React app, for the reason above.
+* **Sessions are in memory**: restarting the server signs everyone out. There is no password-reset email; an admin resets a password on the Users page.
+* The new login protects `/insights` and its API only; the older dashboard's endpoints are unchanged.
+* Reedai's multi-client switching, Tally connector, payroll and month-end checklist are still not brought over (see above).
 * CLI and MCP tools for the new features are not added.
 * The Excel workbook uses formulas; they calculate when opened in Excel (the file has no cached values).

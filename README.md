@@ -28,26 +28,40 @@ uv run yoraito-reporting serve
 
 ## Budget analysis, checks and sign-off
 
-Open **http://127.0.0.1:17922/insights** after `yoraito-reporting serve`. Added from a comparison with the reedai close platform
-(see [docs/REEDAI_GAP_ANALYSIS.md](docs/REEDAI_GAP_ANALYSIS.md)). All figures are computed by code (`Decimal`), never by an AI.
+A full app at **http://127.0.0.1:17922/insights** (after `yoraito-reporting serve`): sign in, land on an Overview, and move between
+views from a sidebar. Added from a comparison with the reedai close platform (see [docs/REEDAI_GAP_ANALYSIS.md](docs/REEDAI_GAP_ANALYSIS.md)).
+All figures are computed by code (`Decimal`), never by an AI.
 
-- **Budget vs actual** with a meaning: favourable or adverse *for profit*, a tolerance (default 5%), lines with no budget flagged,
-  and the lines that drive the result ranked by their effect on profit. Pick a month, a quarter or year-to-date.
-- **Import a budget from Excel**: finds the month columns and line-name column in untidy workbooks and *proposes* which of your
-  lines each row belongs to; you confirm.
-- **Drivers**, **% of revenue**, **run-rate**, and **revenue variance split into volume and exchange rate**.
-- **Reliability checks**: trial balance balances, assets = liabilities + equity, income less expenses ties to reported profit,
-  mapping coverage, budget coverage, duplicate/negative lines and month-on-month spikes. A critical failure closes the sign-off gate.
-- **Commentary** written from the figures (repeatable, no AI) and a **management workbook** (`.xlsx`) whose variances and totals are live formulas.
-- **Review and sign-off**: submit, approve, reject or reopen with a name and comment, comments, and a tamper-evident audit trail.
-  Approval is blocked by a critical check, and is dropped automatically if the data changes afterwards.
+**Signing in.** Start the server with an admin password, then sign in as `admin`:
 
-Try it: open `/insights`, click **Load demo data**, then **Demo with a data error** to watch the sign-off gate close.
+```bash
+YORAITO_ADMIN_PASSWORD='choose-a-long-password' uv run yoraito-reporting serve      # optional: YORAITO_ADMIN_USER (default admin)
+python -m yoraito_reporting.auth create-user asha --role preparer                   # more accounts (or use the Users page)
+```
+
+With no account configured nobody can sign in (there is deliberately no "first visitor becomes admin" screen).
+Roles: **admin** (everything, manages users) · **approver** (comments; approves, rejects, reopens) · **preparer** (edits data, comments, submits for review) · **viewer** (read only).
+Passwords are salted PBKDF2 hashes; the cookie holds only a random token, so a role change or disabled account takes effect immediately;
+five failed sign-ins lock that user and client out for five minutes; state-changing requests from another site are refused.
+Sessions live in memory, so restarting the server signs everyone out. This login protects the new `/insights` app and its API;
+the existing `/api/...` endpoints of the older dashboard are unchanged.
+
+**What is in it**
+
+- **Overview**: KPIs, net profit by month (actual vs budget), what moved profit, a "needs attention" list, and a plain-language summary.
+- **P&L: budget vs actual**: favourable or adverse *for profit*, a tolerance (default 5%), unbudgeted lines flagged; search, filter and sort; click a line to
+  **drill down** (month by month, comments on that line). Choose a month, quarter or the whole year from the top bar, and the units (thousands, lakhs, millions, crores).
+- **Analysis** (drivers by group, % of revenue, month on month, run-rate) and **Revenue FX** (variance split into volume and exchange rate).
+- **Checks**: trial balance balances, assets = liabilities + equity, profit ties out, mapping and budget coverage, duplicate and negative lines, spikes. A critical failure blocks sign-off.
+- **Reports**: commentary, a management workbook (`.xlsx`, variances and totals are live formulas) and a print view.
+- **Review & sign-off**: submit, approve, reject or reopen as the signed-in person; comments; a tamper-evident audit trail. Approval is blocked by a critical check and dropped if the data changes.
+- **Data**: saved datasets (a sample is loaded the first time), upload a CSV, paste JSON, or import a budget from Excel (it proposes matches; you confirm).
+- **Users** (admin) and **My account** (change password).
 
 ```
-POST /api/insights/analyze        report data -> budget vs actual, drivers, ratios, FX split, checks, narrative
-POST /api/insights/report/mis     report data -> .xlsx
-POST /api/insights/budget/upload  .xlsx budget -> rows + proposed matches      (POST .../budget/apply to apply)
+POST /api/auth/login | logout        GET /api/auth/me        GET/POST/PATCH/DELETE /api/auth/users
+GET  /api/insights/workspace         POST /api/insights/analyze         POST /api/insights/report/mis
+GET/POST/PUT/DELETE /api/insights/datasets[/{id}[/activate]]          POST /api/insights/budget/upload | apply
 GET/POST /api/insights/review/{id}[/status|/comment|/submit|/approve|/reject|/reopen]
 ```
 

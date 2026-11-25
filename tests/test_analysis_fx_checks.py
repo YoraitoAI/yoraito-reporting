@@ -64,6 +64,26 @@ def test_quarter_total():
     assert q["income"] == D("12.00") and q["expenses"] == D("5.00") and q["net"] == D("7.00") and q["lines"] == {"S": D("12.00"), "C": D("5.00")}
 
 
+def test_monthly_trend_sums_each_month_and_treats_gaps_as_zero():
+    lines = [{"line": "S", "section": "income", "months": {"Jan": {"actual": 100, "budget": 90}, "Feb": {"actual": 120, "budget": 90}}},
+             {"line": "C", "section": "expense", "months": {"Jan": {"actual": 40, "budget": 50}}},
+             {"line": "No months", "section": "income"}]
+    t = {x["month"]: x for x in analysis.monthly_trend(lines, ["Jan", "Feb", "Mar"])}
+    assert t["Jan"]["net_actual"] == D("60.00") and t["Jan"]["net_budget"] == D("40.00") and t["Jan"]["income_actual"] == D("100.00")
+    assert t["Feb"]["net_actual"] == D("120.00") and t["Feb"]["expenses_actual"] == D("0.00")
+    assert t["Mar"]["net_actual"] == D("0.00")                                                  # a month nobody reported
+    assert analysis.monthly_trend([], ["Jan"])[0]["net_actual"] == 0
+
+
+def test_line_months_gives_variance_and_profit_impact_per_month():
+    lines = [{"line": "Ads", "section": "expense", "months": {"Jan": {"actual": 130, "budget": 100}}},
+             {"line": "Sales", "section": "income", "months": {"Jan": {"actual": 80, "budget": 100}}}, {"line": "Flat", "section": "income"}]
+    out = analysis.line_months(lines, ["Jan"])
+    assert set(out) == {"Ads", "Sales"}                                                         # lines without monthly figures are left out
+    assert out["Ads"][0]["variance"] == D("30.00") and out["Ads"][0]["profit_impact"] == D("-30.00")      # over budget on a cost hurts
+    assert out["Sales"][0]["variance"] == D("-20.00") and out["Sales"][0]["profit_impact"] == D("-20.00")  # under budget on income hurts
+
+
 # -- volume vs FX ------------------------------------------------------------------------------------------------
 
 def test_known_split():
