@@ -1,0 +1,298 @@
+"""Read a trial balance file: find the table, work out which column is what, and normalise every account to debit/credit.
+
+Real trial balances are untidy: a title block above the table, a "Total" row below it, the columns in any order, debit and
+credit in two columns or one signed column, balances written "1,200.00 Dr", negatives in brackets. Following reedai's
+approach, the layout is read from the **header text** (never guessed from the numbers), the result reports which columns it
+used so a person can see and trust it, and a file it cannot understand is refused with a clear reason rather than parsed
+wrongly.
+
+Supported shapes (CSV or Excel ``.xlsx``):
+
+* ``Account | Debit | Credit``            (optional ``Code`` and ``Group`` columns)
+* ``Account | Amount`` or ``Balance``     positive = debit, negative = credit, or written with a ``Dr`` / ``Cr`` suffix
+* ``Account | Amount | Dr/Cr``            a separate side column
+
+Where there are several debit/credit columns (opening, movement, closing) the "closing" ones are used.
+
+Everything is ``Decimal``. Nothing here calls an LLM and nothing needs ``yoraito_core``.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+from .budget import q2
+
+MAX_HEADER_SCAN = 30
+_CENT = Decimal("0.01")
+
+_NAME = {"account", "account name", "ledger", "ledger name", "particulars", "description", "name", "head", "gl account", "account title", "account description"}
+_CODE = {"code", "account code", "a/c code", "ac code", "account no", "account number", "number", "gl code", "ledger code", "acct no", "acct code"}
+_GROUP = {"group", "account group", "category", "type", "account type", "class", "classification", "parent", "ledger group", "primary group", "head group"}
+_AMOUNT = {"amount", "balance", "closing balance", "net", "net balance", "closing", "closing bal", "net amount", "closing amount"}
+_SIDE = {"dr/cr", "dr cr", "drcr", "balance type", "side", "dr or cr"}
+_TOTAL_ROW = re.compile(r"^\s*((grand|net)\s+)?totals?\b|^\s*sub[\s-]?totals?\b|^\s*difference\b|^\s*diff\b|^\s*(opening|closing)\s+balance\s*$|^\s*check\b", re.I)
+
+
+class TrialBalanceError(ValueError):
+    """A file that cannot be read as a trial balance (the message says why)."""
+
+
+# -- periods --------------------------------------------------------------------------------------------------------
+
+_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+
+def normalize_month(label: Any) -> str | None:
+    """``Aug 2026`` / ``august-26`` / ``2026-08`` / ``08/2026`` -> ``Aug-26``; None when it is not a month."""
+    s = str(label or "").strip().lower().replace("'", " ").replace("_", " ")
+    m = re.match(r"^([a-z]{3})[a-z]*[\s\-./,]*(\d{2}|\d{4})$", s)
+    if m and m.group(1) in _MONTHS:
+        mon, year = m.group(1), m.group(2)
+    else:
+        m = re.match(r"^(\d{4})[\s\-./](\d{1,2})$", s)
+        if m and 1 <= int(m.group(2)) <= 12:
+            year, mon = m.group(1), _MONTHS[int(m.group(2)) - 1]
+        else:
+            m = re.match(r"^(\d{1,2})[\s\-./](\d{4})$", s)
+            if not (m and 1 <= int(m.group(1)) <= 12):
+                return None
+            mon, year = _MONTHS[int(m.group(1)) - 1], m.group(2)
+    return f"{mon.capitalize()}-{year[-2:]}"
+
+
+def month_key(label: str) -> tuple[int, int]:
+    n = normalize_month(label)
+    return (int(n[-2:]), _MONTHS.index(n[:3].lower())) if n else (9999, 99)
+
+
+def guess_period(filename: str, grid: list[list]) -> str | None:
+    """A month mentioned in the file name or the title rows above the table ("Trial balance for Aug-26"), normalised; else None."""
+    text = " ".join([filename or ""] + [" ".join(str(c) for c in row if c not in (None, "")) for row in grid[:6]])
+    for m in re.finditer(r"(?<![A-Za-z])([A-Za-z]{3,9})[\s\-_.']*((?:20)?\d{2})(?!\d)", text):
+        n = normalize_month(m.group(1) + " " + (m.group(2) if len(m.group(2)) == 4 else "20" + m.group(2)))
+        if n:
+            return n
+    m = re.search(r"(20\d{2})[-_/.](0[1-9]|1[0-2])(?!\d)", text)
+    return normalize_month(f"{m.group(1)}-{m.group(2)}") if m else None
+
+
+# -- reading the file ------------------------------------------------------------------------------------------------
+
+def read_grid(content: bytes, filename: str = "") -> list[list]:
+    """Rows of cells from a CSV or an Excel (.xlsx) file."""
+    name = (filename or "").lower()
+    if name.endswith(".xls") and not name.endswith(".xlsx"):
+        raise TrialBalanceError("Old .xls files are not supported: save the file as .xlsx or .csv and upload that.")
+    if content[:2] == b"PK" or name.endswith(".xlsx"):
+        import openpyxl
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True, read_only=True)
+        except Exception as exc:
+            raise TrialBalanceError(f"Could not open that as an Excel workbook: {exc}") from None
+        try:
+            sheets = [(n, [list(r) for r in wb[n].iter_rows(values_only=True)]) for n in wb.sheetnames]
+        finally:
+            wb.close()
+        sheets = [(n, g) for n, g in sheets if any(any(c not in (None, "") for c in r) for r in g)]
+        if not sheets:
+            raise TrialBalanceError("The workbook has no data.")
+        named = [s for s in sheets if re.search(r"trial|\btb\b", s[0], re.I)]
+        return (named or [max(sheets, key=lambda s: len(s[1]))])[0][1]
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            text = content.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    return [list(r) for r in csv.reader(io.StringIO(text), dialect)]
+
+
+# -- amounts ---------------------------------------------------------------------------------------------------------
+
+def parse_amount(cell: Any) -> tuple[Decimal, str | None]:
+    """A cell -> (number, side) where side is 'dr' / 'cr' when the text says so ("1,200.00 Dr"), else None."""
+    if cell is None or cell == "":
+        return Decimal(0), None
+    if isinstance(cell, bool):
+        raise ValueError(f"{cell!r} is not a number")
+    if isinstance(cell, (int, float, Decimal)):
+        return Decimal(str(cell)), None
+    s = str(cell).strip().replace(" ", " ")
+    if s in ("-", "--", "—", "nil", "Nil", "NIL"):
+        return Decimal(0), None
+    side = None
+    m = re.search(r"\b(dr|cr)\.?\s*$", s, re.I)
+    if m:
+        side, s = m.group(1).lower(), s[:m.start()].strip()
+    negative = s.startswith("(") and s.endswith(")")
+    s = re.sub(r"[(),\s$€£₹]|rs\.?|inr|usd", "", s, flags=re.I)
+    if s.endswith("-"):
+        negative, s = True, s[:-1]
+    try:
+        n = Decimal(s)
+    except InvalidOperation:
+        raise ValueError(f"{cell!r} is not a number") from None
+    return (-n if negative else n), side
+
+
+# -- layout ----------------------------------------------------------------------------------------------------------
+
+def _norm_header(cell: Any) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9/ ]", " ", str(cell or "").lower())).strip()
+
+
+def _role(header: str) -> str | None:
+    if not header:
+        return None
+    if header in _SIDE:
+        return "side"
+    if header in _NAME:
+        return "name"
+    if header in _CODE:
+        return "code"
+    if header in _GROUP:
+        return "group"
+    if header in _AMOUNT:
+        return "amount"
+    if header in ("dr", "debit", "debits") or "debit" in header:
+        return "debit"
+    if header in ("cr", "credit", "credits") or "credit" in header:
+        return "credit"
+    return None
+
+
+def detect_layout(grid: list[list]) -> dict:
+    """Find the header row and the column for each role. Raises ``TrialBalanceError`` when it cannot."""
+    for i, row in enumerate(grid[:MAX_HEADER_SCAN]):
+        found: dict[str, list[int]] = {}
+        for j, cell in enumerate(row):
+            r = _role(_norm_header(cell))
+            if r:
+                found.setdefault(r, []).append(j)
+        has_values = ("debit" in found and "credit" in found) or "amount" in found
+        if "name" in found and has_values:
+            def pick(role: str) -> int | None:
+                cols = found.get(role)
+                if not cols:
+                    return None
+                closing = [c for c in cols if re.search(r"closing|ending|end|bal", _norm_header(row[c]))]
+                return (closing or cols)[-1] if role in ("debit", "credit", "amount") and len(cols) > 1 else cols[0]
+            cols = {role: pick(role) for role in ("name", "code", "group", "debit", "credit", "amount", "side")}
+            cols = {k: v for k, v in cols.items() if v is not None}
+            mode = "debit_credit" if "debit" in cols and "credit" in cols else ("amount_side" if "side" in cols else "amount")
+            notes = [f"{role} columns were found more than once; used '{row[cols[role]]}'" for role in ("debit", "credit", "amount") if len(found.get(role, [])) > 1]
+            return {"header_row": i + 1, "columns": cols, "headers": {k: str(row[v]).strip() for k, v in cols.items()}, "mode": mode, "notes": notes}
+    raise TrialBalanceError("Could not find the table. The file needs a header row naming the account (Account, Ledger, Particulars ...) and either "
+                            "Debit and Credit columns or a single Amount / Balance column. Download the template on this page to see the layout.")
+
+
+# -- parsing ---------------------------------------------------------------------------------------------------------
+
+def _cell(row: list, idx: int | None) -> Any:
+    return row[idx] if idx is not None and idx < len(row) else None
+
+
+def parse_trial_balance(grid: list[list], layout: dict | None = None) -> dict:
+    """Accounts with debit and credit, the layout used, totals and any warnings."""
+    layout = layout or detect_layout(grid)
+    cols, mode = layout["columns"], layout["mode"]
+    accounts, warnings, skipped = [], [], []
+    for n, row in enumerate(grid[layout["header_row"]:], layout["header_row"] + 1):
+        name = re.sub(r"\s+", " ", str(_cell(row, cols["name"]) or "")).strip()
+        if not name:
+            continue
+        if _TOTAL_ROW.match(name):
+            skipped.append(name)
+            continue
+        try:
+            if mode == "debit_credit":
+                dr, _ = parse_amount(_cell(row, cols["debit"]))
+                cr, _ = parse_amount(_cell(row, cols["credit"]))
+            else:
+                amount, side = parse_amount(_cell(row, cols["amount"]))
+                if mode == "amount_side":
+                    s = str(_cell(row, cols["side"]) or "").strip().lower()
+                    side = "dr" if s.startswith("d") else "cr" if s.startswith("c") else side
+                if side == "cr":
+                    dr, cr = Decimal(0), abs(amount)
+                elif side == "dr":
+                    dr, cr = abs(amount), Decimal(0)
+                else:
+                    dr, cr = (amount, Decimal(0)) if amount >= 0 else (Decimal(0), -amount)
+        except ValueError as exc:
+            warnings.append(f"Row {n} ({name}): {exc}; skipped.")
+            continue
+        if dr == 0 and cr == 0:
+            continue
+        code = _cell(row, cols.get("code"))
+        accounts.append({"code": ("" if code is None else (str(int(code)) if isinstance(code, float) and code == int(code) else str(code))).strip(),
+                         "name": name, "group": re.sub(r"\s+", " ", str(_cell(row, cols.get("group")) or "")).strip(), "debit": dr, "credit": cr})
+    if not accounts:
+        raise TrialBalanceError("The table was found but it has no accounts with a balance.")
+    counts: dict[str, int] = {}
+    for a in accounts:
+        counts[a["name"].lower()] = counts.get(a["name"].lower(), 0) + 1
+    dupes = sorted(k for k, v in counts.items() if v > 1)
+    if dupes:
+        warnings.append(f"{len(dupes)} account name(s) appear more than once and are mapped together: {', '.join(dupes[:4])}.")
+    debit, credit = sum((a["debit"] for a in accounts), Decimal(0)), sum((a["credit"] for a in accounts), Decimal(0))
+    diff = debit - credit
+    if abs(diff) > Decimal("0.5"):
+        warnings.append(f"The trial balance does not balance: debit {debit:,.2f} against credit {credit:,.2f} (out by {abs(diff):,.2f}). "
+                        "Check for a missing row or a group/rollup row.")
+    return {"accounts": accounts, "layout": layout, "skipped": skipped, "warnings": warnings,
+            "totals": {"debit": q2(debit), "credit": q2(credit), "difference": q2(diff), "accounts": len(accounts), "balanced": abs(diff) <= Decimal("0.5")}}
+
+
+# -- a sample file (so the flow can be tried without one) --------------------------------------------------------------
+
+_SAMPLE_SCALE = {"jun-26": Decimal("0.94"), "jul-26": Decimal("0.97"), "aug-26": Decimal("1.00")}
+
+
+def sample_trial_balance_csv(period: str = "Aug-26") -> str:
+    """A balanced sample trial balance for one month, with a title block, a total row and a few accounts that need a human decision."""
+    scale = _SAMPLE_SCALE.get(normalize_month(period) and normalize_month(period).lower(), Decimal("1.00"))
+    r = lambda v: (Decimal(v) * scale).quantize(_CENT)  # noqa: E731
+    income = [("4000", "Product sales", "Sales Accounts", r(131000)), ("4010", "Services revenue", "Sales Accounts", r(39000)), ("4900", "Interest received", "Indirect Income", r(1800))]
+    expense = [("5000", "Purchases - goods for resale", "Direct Expenses", r(68000)), ("6000", "Salaries and wages", "Indirect Expenses", r(53500)), ("6010", "Contractor fees", "Indirect Expenses", r(4500)),
+               ("6100", "Advertising and marketing", "Indirect Expenses", r(14800)), ("6110", "Trade shows and events", "Indirect Expenses", r(1500)), ("6200", "Office rent", "Indirect Expenses", r(7000)),
+               ("6210", "Electricity and water", "Indirect Expenses", r(1300)), ("6300", "Software subscriptions", "Indirect Expenses", r(3300)), ("6400", "Travel and conveyance", "Indirect Expenses", r(9500)),
+               ("6500", "Legal and professional fees", "Indirect Expenses", r(2300)), ("6900", "Sundry ledger X", "Indirect Expenses", r(4200))]
+    receivable, inventory, equipment = r(48000), r(26000), r(62000)
+    payable, gst, loan, capital, retained = r(31000), r(9400), r(40000), Decimal("100000.00"), r(42000)
+    credits_other = payable + gst + loan + capital + retained + sum(v for *_, v in income)
+    debits_other = receivable + inventory + equipment + sum(v for *_, v in expense)
+    cash = credits_other - debits_other                                    # the plug that makes the trial balance balance
+    rows = [("1000", "Cash at bank", "Current Assets", cash, None), ("1100", "Accounts receivable", "Current Assets", receivable, None), ("1200", "Inventory", "Current Assets", inventory, None),
+            ("1500", "Office equipment", "Fixed Assets", equipment, None), ("2000", "Accounts payable", "Current Liabilities", None, payable), ("2100", "GST payable", "Duties & Taxes", None, gst),
+            ("2500", "Bank loan", "Loans", None, loan), ("3000", "Share capital", "Capital Account", None, capital), ("3100", "Retained earnings", "Reserves", None, retained)]
+    rows += [(c, n, g, None, v) for c, n, g, v in income] + [(c, n, g, v, None) for c, n, g, v in expense]
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["Demo Co"])
+    w.writerow([f"Trial balance for {normalize_month(period) or period}"])
+    w.writerow([])
+    w.writerow(["Account Code", "Account Name", "Group", "Debit", "Credit"])
+    total_dr = total_cr = Decimal(0)
+    for code, name, group, dr, cr in sorted(rows, key=lambda x: x[0]):
+        w.writerow([code, name, group, f"{dr:,.2f}" if dr is not None else "", f"{cr:,.2f}" if cr is not None else ""])
+        total_dr += dr or 0
+        total_cr += cr or 0
+    w.writerow(["", "Total", "", f"{total_dr:,.2f}", f"{total_cr:,.2f}"])
+    return out.getvalue()
+
+
+def read_file(path: str | Path) -> dict:
+    """Convenience: parse a file on disk."""
+    p = Path(path)
+    return parse_trial_balance(read_grid(p.read_bytes(), p.name))

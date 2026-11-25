@@ -46,7 +46,7 @@ const errorBox = (msg, retry) => el('div', {class: 'banner err'}, el('b', {}, 'S
 const UNITS = {units: [1, ''], thousands: [1e3, ' K'], lakhs: [1e5, ' L'], millions: [1e6, ' M'], crores: [1e7, ' Cr']};
 const store = {get(k, d) { try { return localStorage.getItem('yoraito.' + k) ?? d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem('yoraito.' + k, v); } catch (e) {} }};
 const S = {me: null, user: null, ws: null, data: null, res: null, review: null, period: [], unit: store.get('unit', 'units'), collapsed: store.get('collapsed', '0') === '1',
-           pl: {q: '', section: 'all', status: 'all', sort: 'impact', dir: -1}, analysisTab: 'drivers', dataTab: 'csv', error: null};
+           pl: {q: '', section: 'all', status: 'all', sort: 'impact', dir: -1}, analysisTab: 'drivers', dataTab: 'tb', error: null};
 
 async function api(path, {method = 'GET', body, form, quiet} = {}) {
   let res;
@@ -245,7 +245,7 @@ function viewOverview() {
   const counts = b.counts, total = counts.favourable + counts.adverse + counts.on_track + counts.unbudgeted || 1;
   const seg = (n, c, t) => n ? el('i', {style: `width:${n / total * 100}%;background:${c}`, title: `${n} ${t}`}) : null;
   return el('div', {},
-    S.ws.demo ? el('div', {class: 'banner info'}, el('b', {}, 'You are looking at sample data. '), 'Go to ', el('a', {href: '#/data'}, 'Data'), ' to upload your own figures or import a budget from Excel.') : null,
+    S.ws.demo ? el('div', {class: 'banner info'}, el('b', {}, 'You are looking at sample data. '), 'Go to ', el('a', {href: '#/data'}, 'Data'), ' to upload a trial balance and build your own MIS, or import a budget from Excel.') : null,
     el('div', {class: 'kpis'},
       kpi('Income', fmt(b.income.actual), `budget ${fmt(b.income.budget)} · ${pct(b.income.variance_pct)}`, b.income.status, '#/pl'),
       kpi('Expenses', fmt(b.expenses.actual), `budget ${fmt(b.expenses.budget)} · ${pct(b.expenses.variance_pct)}`, b.expenses.status, '#/pl'),
@@ -378,15 +378,197 @@ async function downloadMis(btn) {
     const a = el('a', {href: URL.createObjectURL(await r.blob()), download: (S.ws.active_id || 'mis') + '-mis-report.xlsx'}); document.body.append(a); a.click(); a.remove();
   } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
 }
+/* ============================== charts ============================== */
+const PALETTE = ['#4361ee', '#1e8e4a', '#d99a00', '#c0392b', '#8e44ad', '#16a085', '#e67e22', '#34495e', '#e84393', '#7f8c8d'];
+const axisFmt = v => { const [div, suffix] = UNITS[S.unit] || UNITS.units; return S.unit === 'units' ? short(v) : (v / div).toLocaleString('en-US', {maximumFractionDigits: 1}) + suffix.trim(); };
+const trunc = (t, n) => String(t).length > n ? String(t).slice(0, n - 1) + '…' : String(t);
+function niceScale(min, max, n = 4) {
+  if (min === max) max = min + 1;
+  const raw = (max - min) / n, mag = Math.pow(10, Math.floor(Math.log10(raw))), step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw) || 10 * mag;
+  const lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step, ticks = [];
+  for (let v = lo; v <= hi + step / 2; v += step) ticks.push(Math.abs(v) < step / 1e6 ? 0 : v);
+  return {lo, hi, ticks};
+}
+const legendOf = series => legend(...series.map(s => [s.color, s.name]));
+const chartCard = (title, sub, ...kids) => el('div', {class: 'card chartcard'}, el('h2', {}, title), sub ? el('p', {class: 'sub'}, sub) : null, ...kids);
+
+/* bars (grouped or stacked), lines and areas on a shared axis */
+function chartBars({labels, series, stacked = false, height = 250}) {
+  const W = 640, H = height, L = 56, R = 14, T = 16, B = 30, w = W - L - R, h = H - T - B;
+  const root = svg('svg', {class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': series.map(s => s.name).join(', ') + ' by ' + labels.join(', ')});
+  const bars = series.filter(s => (s.kind || 'bar') === 'bar'), lines = series.filter(s => s.kind === 'line' || s.kind === 'area');
+  let lo = 0, hi = 0;
+  labels.forEach((_, i) => {
+    let pos = 0, neg = 0;
+    for (const s of bars) { const v = Number(s.values[i] || 0); if (stacked) { v >= 0 ? pos += v : neg += v; } else { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
+    if (stacked) { lo = Math.min(lo, neg); hi = Math.max(hi, pos); }
+    for (const s of lines) { const v = Number(s.values[i] || 0); lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  });
+  const sc = niceScale(lo, hi), y = v => T + h - ((v - sc.lo) / (sc.hi - sc.lo)) * h, zero = y(0);
+  for (const t of sc.ticks) root.append(svg('line', {x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: t === 0 ? '#9aa0bd' : '#e3e5f0'}), svg('text', {x: L - 6, y: y(t) + 3, 'text-anchor': 'end'}, axisFmt(t)));
+  const slot = w / Math.max(1, labels.length), cx = i => L + slot * i + slot / 2, groupW = Math.min(slot * 0.74, stacked ? 56 : 40 * Math.max(1, bars.length));
+  const posAcc = labels.map(() => 0), negAcc = labels.map(() => 0);
+  bars.forEach((s, si) => labels.forEach((lab, i) => {
+    const v = Number(s.values[i] || 0); if (!v) return;
+    const bw = stacked ? groupW : groupW / bars.length, x = stacked ? cx(i) - groupW / 2 : cx(i) - groupW / 2 + si * bw;
+    let top, bottom;
+    if (stacked) { if (v >= 0) { bottom = y(posAcc[i]); posAcc[i] += v; top = y(posAcc[i]); } else { top = y(negAcc[i]); negAcc[i] += v; bottom = y(negAcc[i]); } }
+    else { top = Math.min(y(v), zero); bottom = Math.max(y(v), zero); }
+    root.append(svg('rect', {x: x + 0.5, y: top, width: Math.max(1, bw - 1), height: Math.max(1, bottom - top), fill: s.color, rx: 2}, svg('title', {}, `${lab} · ${s.name}: ${fmt(v)}`)));
+  }));
+  lines.forEach(s => {
+    const pts = labels.map((_, i) => [cx(i), y(Number(s.values[i] || 0))]);
+    if (s.kind === 'area') root.append(svg('path', {d: `M${pts[0][0]} ${zero} ` + pts.map(p => `L${p[0]} ${p[1]}`).join(' ') + ` L${pts[pts.length - 1][0]} ${zero} Z`, fill: s.color, 'fill-opacity': 0.14}));
+    root.append(svg('polyline', {points: pts.map(p => p.join(',')).join(' '), fill: 'none', stroke: s.color, 'stroke-width': 2.5, 'stroke-linejoin': 'round'}));
+    pts.forEach((p, i) => root.append(svg('circle', {cx: p[0], cy: p[1], r: 3.6, fill: '#fff', stroke: s.color, 'stroke-width': 2}, svg('title', {}, `${labels[i]} · ${s.name}: ${fmt(s.values[i])}`))));
+  });
+  const every = Math.ceil(labels.length / 9);
+  labels.forEach((lab, i) => { if (i % every === 0) root.append(svg('text', {x: cx(i), y: H - 10, 'text-anchor': 'middle'}, trunc(lab, 12))); });
+  return root;
+}
+
+/* a ring with a legend that shows each share */
+function chartDonut(items, {size = 200} = {}) {
+  const pos = items.filter(i => Number(i.value) > 0).sort((a, b) => b.value - a.value), total = pos.reduce((a, i) => a + Number(i.value), 0);
+  if (!total) return stateBox('Nothing to show', 'There are no positive amounts for this chart.');
+  const shown = pos.length > 7 ? [...pos.slice(0, 6), {label: `Other (${pos.length - 6})`, value: pos.slice(6).reduce((a, i) => a + Number(i.value), 0)}] : pos;
+  const R = size / 2 - 6, r = R * 0.62, c = size / 2, pt = (ang, rad) => [c + rad * Math.cos(ang), c + rad * Math.sin(ang)];
+  const root = svg('svg', {class: 'chart', viewBox: `0 0 ${size} ${size}`, role: 'img', 'aria-label': shown.map(i => i.label).join(', ')});
+  let a = -Math.PI / 2;
+  shown.forEach((it, i) => {
+    const frac = Number(it.value) / total, a1 = a + frac * 2 * Math.PI, color = PALETTE[i % PALETTE.length], tip = svg('title', {}, `${it.label}: ${fmt(it.value)} (${(frac * 100).toFixed(1)}%)`);
+    if (frac > 0.9999) root.append(svg('circle', {cx: c, cy: c, r: (R + r) / 2, fill: 'none', stroke: color, 'stroke-width': R - r}, tip));
+    else { const [x0, y0] = pt(a, R), [x1, y1] = pt(a1, R), [x2, y2] = pt(a1, r), [x3, y3] = pt(a, r), big = frac > 0.5 ? 1 : 0;
+      root.append(svg('path', {d: `M${x0} ${y0} A${R} ${R} 0 ${big} 1 ${x1} ${y1} L${x2} ${y2} A${r} ${r} 0 ${big} 0 ${x3} ${y3} Z`, fill: color, stroke: '#fff', 'stroke-width': 1.5}, tip)); }
+    a = a1;
+  });
+  root.append(svg('text', {x: c, y: c - 1, 'text-anchor': 'middle', style: 'font-size:14px;font-weight:700;fill:#1a1d33'}, axisFmt(total)), svg('text', {x: c, y: c + 15, 'text-anchor': 'middle'}, 'total'));
+  return el('div', {class: 'donut'}, el('div', {class: 'ring'}, root), el('div', {class: 'dlegend'}, shown.map((it, i) => el('div', {class: 'drow'}, el('b', {style: 'background:' + PALETTE[i % PALETTE.length]}),
+    el('span', {title: it.label}, trunc(it.label, 26)), el('span', {class: 'v'}, `${(Number(it.value) / total * 100).toFixed(0)}% · ${fmt(it.value)}`)))));
+}
+
+/* budget profit -> each driver -> actual profit */
+function chartWaterfall(steps, {height = 270} = {}) {
+  const W = 640, H = height, L = 56, R = 14, T = 24, B = 50, w = W - L - R, h = H - T - B;
+  const root = svg('svg', {class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Profit bridge: ' + steps.map(s => s.label).join(', ')});
+  let run = 0;
+  const bars = steps.map(s => { if (s.kind === 'total') { run = Number(s.value); return {from: 0, to: run, s}; } const from = run; run += Number(s.value); return {from, to: run, s}; });
+  const sc = niceScale(Math.min(0, ...bars.flatMap(b => [b.from, b.to])), Math.max(0, ...bars.flatMap(b => [b.from, b.to]))), y = v => T + h - ((v - sc.lo) / (sc.hi - sc.lo)) * h;
+  for (const t of sc.ticks) root.append(svg('line', {x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: t === 0 ? '#9aa0bd' : '#e3e5f0'}), svg('text', {x: L - 6, y: y(t) + 3, 'text-anchor': 'end'}, axisFmt(t)));
+  const slot = w / bars.length, bw = Math.min(56, slot * 0.62);
+  bars.forEach((b, i) => {
+    const x = L + slot * i + slot / 2, top = Math.min(y(b.from), y(b.to)), bottom = Math.max(y(b.from), y(b.to));
+    const fill = b.s.kind === 'total' ? (i === 0 ? '#9aa0bd' : '#4361ee') : (b.to >= b.from ? '#1e8e4a' : '#c0392b');
+    root.append(svg('rect', {x: x - bw / 2, y: top, width: bw, height: Math.max(1.5, bottom - top), fill, rx: 2}, svg('title', {}, `${b.s.label}: ${b.s.kind === 'total' ? fmt(b.s.value) : (Number(b.s.value) > 0 ? '+' : '') + fmt(b.s.value)}`)));
+    root.append(svg('text', {x, y: top - 5, 'text-anchor': 'middle', style: 'font-weight:600;fill:#1a1d33'}, (b.s.kind !== 'total' && Number(b.s.value) > 0 ? '+' : '') + axisFmt(b.s.value)));
+    if (i < bars.length - 1) root.append(svg('line', {x1: x + bw / 2, x2: x + slot - bw / 2, y1: y(b.to), y2: y(b.to), stroke: '#9aa0bd', 'stroke-dasharray': '3 3'}));
+    const words = String(b.s.label).split(' '), l1 = trunc(words.slice(0, Math.ceil(words.length / 2)).join(' '), 14), l2 = trunc(words.slice(Math.ceil(words.length / 2)).join(' '), 14);
+    root.append(svg('text', {x, y: H - 30, 'text-anchor': 'middle'}, l1), svg('text', {x, y: H - 18, 'text-anchor': 'middle'}, l2));
+  });
+  return root;
+}
+
+/* horizontal grouped bars: one row per category, actual over budget */
+function chartHBars(rows, {a = 'Actual', b = 'Budget'} = {}) {
+  const rh = 38, L = 150, R = 96, T = 6, W = 640, H = rows.length * rh + T + 6, w = W - L - R;
+  const root = svg('svg', {class: 'chart', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': `${a} against ${b} by ${rows.map(r => r.label).join(', ')}`});
+  const max = Math.max(1, ...rows.flatMap(r => [Math.abs(Number(r.a)), Math.abs(Number(r.b))])), x = v => (Math.abs(Number(v)) / max) * w;
+  rows.forEach((r, i) => {
+    const y0 = T + i * rh;
+    root.append(svg('text', {x: L - 8, y: y0 + 18, 'text-anchor': 'end', style: 'fill:#1a1d33;font-size:11px'}, trunc(r.label, 22)),
+      svg('rect', {x: L, y: y0 + 5, width: Math.max(1, x(r.a)), height: 12, fill: '#4361ee', rx: 2}, svg('title', {}, `${r.label} · ${a}: ${fmt(r.a)}`)),
+      svg('rect', {x: L, y: y0 + 19, width: Math.max(1, x(r.b)), height: 9, fill: '#c3c8e0', rx: 2}, svg('title', {}, `${r.label} · ${b}: ${fmt(r.b)}`)),
+      svg('text', {x: L + Math.max(x(r.a), x(r.b)) + 6, y: y0 + 17, style: 'fill:#4b5070'}, `${axisFmt(r.a)} / ${axisFmt(r.b)}`));
+  });
+  return root;
+}
+const pctBars = rows => el('div', {}, rows.map(r => el('div', {class: 'hbar'}, el('span', {class: 'l', title: r.label}, r.label), el('div', {class: 'track'}, el('i', {style: `width:${Math.min(100, Math.abs(r.pct))}%;background:var(--brand)`})), el('span', {class: 'v'}, r.pct.toFixed(1) + '%'))));
+
+/* ============================== Reports ============================== */
+const TYPES = [['bar', 'Bars'], ['stacked', 'Stacked bars'], ['line', 'Line'], ['area', 'Area'], ['donut', 'Donut']];
+const tilesKey = () => 'tiles:' + S.ws.active_id;
+function defaultTiles() {
+  const rows = S.res.bva.rows, inc = rows.filter(r => r.section === 'income').map(r => r.line), exp = rows.filter(r => r.section === 'expense').sort((a, b) => Number(b.actual) - Number(a.actual)).slice(0, 5).map(r => r.line);
+  return [inc.length ? {id: 'd1', title: 'Income by month', type: 'stacked', metric: 'actual', lines: inc.slice(0, 4)} : null, exp.length ? {id: 'd2', title: 'Top 5 expenses', type: 'donut', metric: 'actual', lines: exp} : null].filter(Boolean);
+}
+const loadTiles = () => { const raw = store.get(tilesKey(), null); try { return raw ? JSON.parse(raw) : defaultTiles(); } catch (e) { return defaultTiles(); } };
+const saveTiles = t => store.set(tilesKey(), JSON.stringify(t));
+
+function tileChart(t) {
+  const r = S.res, rows = r.bva.rows, names = new Set(rows.map(x => x.line)), lines = t.lines.filter(l => names.has(l));
+  if (!lines.length) return stateBox('Lines not found', 'The lines chosen for this chart are not in this dataset.');
+  const pick = l => rows.find(x => x.line === l), metric = t.metric === 'budget' ? 'budget' : 'actual';
+  if (t.type === 'donut') return chartDonut(lines.map(l => ({label: l, value: pick(l)[metric]})), {size: 190});
+  const lm = r.line_months || {}, withMonths = lines.every(l => lm[l] && lm[l].length > 1);
+  const kind = t.type === 'line' ? 'line' : t.type === 'area' ? 'area' : 'bar';
+  if (!withMonths) return el('div', {}, chartBars({labels: lines, series: t.metric === 'both' ? [{name: 'Actual', color: '#4361ee', values: lines.map(l => pick(l).actual), kind}, {name: 'Budget', color: '#c3c8e0', values: lines.map(l => pick(l).budget), kind}]
+      : [{name: label(metric), color: '#4361ee', values: lines.map(l => pick(l)[metric]), kind}], height: 220}), el('p', {class: 'hint'}, 'Only one period is available, so lines are compared side by side.'));
+  const labels = lm[lines[0]].map(m => m.month), series = [];
+  lines.forEach((l, i) => {
+    const color = PALETTE[i % PALETTE.length];
+    if (t.metric === 'both' && t.type !== 'stacked') { series.push({name: l + ' (actual)', color, kind, values: lm[l].map(m => m.actual)}, {name: l + ' (budget)', color: color + '66', kind, values: lm[l].map(m => m.budget)}); }
+    else series.push({name: l, color, kind: t.type === 'stacked' ? 'bar' : kind, values: lm[l].map(m => m[metric])});
+  });
+  return el('div', {}, chartBars({labels, series, stacked: t.type === 'stacked', height: 240}), legendOf(series));
+}
+
+function tileDialog() {
+  return new Promise(resolve => {
+    const rows = S.res.bva.rows, title = el('input', {type: 'text', placeholder: 'Chart title', maxlength: 60, value: ''}), type = el('select', {}, TYPES.map(([v, t]) => el('option', {value: v}, t))),
+      metric = el('select', {}, [['actual', 'Actual'], ['budget', 'Budget'], ['both', 'Actual and budget']].map(([v, t]) => el('option', {value: v}, t))), q = el('input', {type: 'search', placeholder: 'Find a line…'});
+    const boxes = rows.map(r => el('label', {class: 'pick', 'data-n': r.line.toLowerCase()}, el('input', {type: 'checkbox', value: r.line}), r.line, el('span', {class: 'hint'}, '  ' + label(r.section))));
+    const list = el('div', {class: 'picklist'}, boxes);
+    q.addEventListener('input', () => boxes.forEach(b => { b.hidden = !!q.value && !b.dataset.n.includes(q.value.toLowerCase()); }));
+    const dlg = el('dialog', {style: 'max-width:520px'}, el('h3', {}, 'Add a chart'), el('p', {}, 'Choose the lines to show and how to draw them. Charts are saved in this browser for this dataset.'),
+      el('div', {style: 'display:flex;flex-direction:column;gap:10px'}, el('label', {class: 'f'}, 'Title', title), el('div', {class: 'row'}, el('label', {class: 'f grow'}, 'Chart type', type), el('label', {class: 'f grow'}, 'Show', metric)), el('label', {class: 'f'}, 'Lines', q), list),
+      el('div', {class: 'row'}, el('button', {class: 'btn sec', type: 'button', onclick: () => dlg.close('cancel')}, 'Cancel'), el('button', {class: 'btn', type: 'button', onclick: () => {
+        const chosen = boxes.map(b => b.querySelector('input')).filter(i => i.checked).map(i => i.value);
+        if (!chosen.length) { toast('Pick at least one line.', true); return; }
+        dlg.close('ok'); resolve({id: 't' + Date.now(), title: title.value.trim() || chosen.slice(0, 2).join(', '), type: type.value, metric: metric.value, lines: chosen});
+      }}, 'Add chart')));
+    dlg.addEventListener('close', () => { dlg.remove(); if (dlg.returnValue !== 'ok') resolve(null); });
+    document.body.append(dlg); dlg.showModal(); title.focus();
+  });
+}
+
 function viewReports() {
-  const r = S.res;
-  return el('div', {}, el('div', {class: 'card'}, el('h2', {}, 'Management workbook'), el('p', {class: 'sub'}, 'Excel file with a summary, the P&L (variances and totals are live formulas), drivers, % of revenue, revenue FX and the checks.'),
-      el('div', {class: 'row no-print'}, el('button', {class: 'btn', onclick: ev => downloadMis(ev.currentTarget)}, '⬇ Download workbook (.xlsx)'), el('button', {class: 'btn sec', onclick: () => window.print()}, 'Print or save as PDF'))),
-    el('div', {class: 'card'}, el('h2', {}, 'Commentary'), el('p', {class: 'sub'}, `${S.ws.title} · ${r.period_months.join(', ') || 'all periods'}`), el('pre', {class: 'narr'}, cleanNarrative(r.narrative)),
+  const r = S.res, b = r.bva, inc = Number(b.income.actual), margin = inc ? Number(b.net.actual) / inc * 100 : null, trend = r.trend, host = el('div');
+  const monthly = trend.length > 1
+    ? [chartBars({labels: trend.map(t => t.month), series: [{name: 'Income', color: '#4361ee', values: trend.map(t => t.income_actual)}, {name: 'Expenses', color: '#c3c8e0', values: trend.map(t => t.expenses_actual)}, {name: 'Net profit', color: '#1e8e4a', kind: 'line', values: trend.map(t => t.net_actual)}]}),
+       legend(['#4361ee', 'Income'], ['#c3c8e0', 'Expenses'], ['#1e8e4a', 'Net profit'])]
+    : [chartBars({labels: ['Income', 'Expenses', 'Net profit'], series: [{name: 'Actual', color: '#4361ee', values: [b.income.actual, b.expenses.actual, b.net.actual]}, {name: 'Budget', color: '#c3c8e0', values: [b.income.budget, b.expenses.budget, b.net.budget]}]}), legend(['#4361ee', 'Actual'], ['#c3c8e0', 'Budget'])];
+  const drivers = b.drivers.slice(0, 5), explained = drivers.reduce((a, d) => a + Number(d.profit_impact), 0), other = Number(b.net.variance) - explained;
+  const steps = [{label: 'Budget profit', value: b.net.budget, kind: 'total'}, ...drivers.map(d => ({label: d.line, value: d.profit_impact})), ...(Math.abs(other) > 0.005 ? [{label: 'All other lines', value: other}] : []), {label: 'Actual profit', value: b.net.actual, kind: 'total'}];
+  const groups = r.groups, expG = groups.filter(g => g.section === 'expense').map(g => ({label: g.group, value: g.actual})), incG = groups.filter(g => g.section === 'income').map(g => ({label: g.group, value: g.actual}));
+  const ratios = r.ratios.filter(x => x.section === 'expense' && x.pct_of_revenue != null).map(x => ({label: x.line, pct: Number(x.pct_of_revenue)})).sort((x, y) => y.pct - x.pct).slice(0, 8);
+  const fx = r.fx ? chartCard('Revenue variance: volume vs exchange rate', 'How much of the revenue variance is selling more or less, and how much is the currency.', chartBars({labels: [...r.fx.lines.map(l => l.name), 'Total'], stacked: true, height: 230,
+      series: [{name: 'Volume', color: '#4361ee', values: [...r.fx.lines.map(l => l.volume_variance), r.fx.total.volume_variance]}, {name: 'Exchange rate', color: '#d99a00', values: [...r.fx.lines.map(l => l.fx_variance), r.fx.total.fx_variance]}]}),
+    legend(['#4361ee', 'Volume'], ['#d99a00', 'Exchange rate'])) : null;
+  const tilesBox = el('div', {class: 'tiles'});
+  let tiles = loadTiles();
+  const drawTiles = () => tilesBox.replaceChildren(...(tiles.length ? tiles.map(t => el('div', {class: 'card chartcard'}, el('div', {class: 'row', style: 'margin-bottom:4px'}, el('h2', {class: 'grow'}, t.title), el('span', {class: 'hint'}, TYPES.find(x => x[0] === t.type)[1]),
+    el('button', {class: 'btn link small no-print', title: 'Remove this chart', 'aria-label': 'Remove ' + t.title, onclick: () => { tiles = tiles.filter(x => x.id !== t.id); saveTiles(tiles); drawTiles(); }}, '✕')), tileChart(t)))
+    : [stateBox('No custom charts', 'Add one to compare any lines you like.')]));
+  drawTiles();
+  host.append(...[
+    el('div', {class: 'card'}, el('div', {class: 'row'}, el('div', {class: 'grow'}, el('h2', {style: 'font-size:1.15rem'}, S.ws.title), el('p', {class: 'sub', style: 'margin:0'}, `${r.period_months.join(', ') || 'all periods'} · ${S.review.status === 'approved' ? 'approved by ' + S.review.approved_by : 'not yet approved'}`)),
+        pill(S.review.status), el('div', {class: 'row no-print'}, el('button', {class: 'btn', onclick: ev => downloadMis(ev.currentTarget)}, '⬇ Workbook (.xlsx)'), el('button', {class: 'btn sec', onclick: () => window.print()}, 'Print / PDF')))),
+    el('div', {class: 'kpis'}, kpi('Income', fmt(b.income.actual), `budget ${fmt(b.income.budget)} · ${pct(b.income.variance_pct)}`, b.income.status), kpi('Expenses', fmt(b.expenses.actual), `budget ${fmt(b.expenses.budget)} · ${pct(b.expenses.variance_pct)}`, b.expenses.status),
+      kpi('Net profit', fmt(b.net.actual), `budget ${fmt(b.net.budget)} · ${pct(b.net.variance_pct)}`, b.net.status), kpi('Net margin', margin == null ? '—' : margin.toFixed(1) + '%', 'net profit as a share of income', margin == null ? '' : margin >= 10 ? 'ok' : margin >= 0 ? 'warn' : 'bad')),
+    el('div', {class: 'grid2'}, chartCard(trend.length > 1 ? 'Income, expenses and profit by month' : 'Income, expenses and net profit', trend.length > 1 ? 'Actual by month; the line is net profit.' : 'Actual against budget for the period.', ...monthly),
+      chartCard('Profit bridge: budget to actual', 'How profit got from the budget to the actual: the biggest drivers, in order.', chartWaterfall(steps), legend(['#9aa0bd', 'Budget'], ['#1e8e4a', 'Helped profit'], ['#c0392b', 'Hurt profit'], ['#4361ee', 'Actual']))),
+    el('div', {class: 'grid2'}, chartCard('Where the money goes', 'Expenses by group.', chartDonut(expG)), chartCard('Where the money comes from', 'Income by group.', chartDonut(incG))),
+    el('div', {class: 'grid2'}, chartCard('Budget vs actual by group', 'Each group, actual (dark) over budget (light).', chartHBars(groups.slice(0, 9).map(g => ({label: g.group, a: g.actual, b: g.budget}))), legend(['#4361ee', 'Actual'], ['#c3c8e0', 'Budget'])),
+      chartCard('Costs as a share of revenue', 'The eight biggest cost lines.', ratios.length ? pctBars(ratios) : stateBox('No cost lines', 'Nothing to compare.'))),
+    fx,
+    el('div', {class: 'row no-print', style: 'margin:6px 0 10px'}, el('h2', {class: 'grow', style: 'font-size:1.05rem'}, 'Your charts'),
+      el('button', {class: 'btn', onclick: async () => { const t = await tileDialog(); if (t) { tiles = [...tiles, t]; saveTiles(tiles); drawTiles(); } }}, '＋ Add chart')),
+    tilesBox,
+    el('div', {class: 'card'}, el('h2', {}, 'Commentary'), el('p', {class: 'sub'}, 'Written by code from the figures: repeatable, nothing estimated.'), el('pre', {class: 'narr'}, cleanNarrative(r.narrative)),
       el('div', {class: 'row no-print', style: 'margin-top:10px'}, el('button', {class: 'btn sec small', onclick: () => navigator.clipboard.writeText(cleanNarrative(r.narrative)).then(() => toast('Copied.'), () => toast('Copy failed: select the text instead.', true))}, 'Copy text'))),
-    el('div', {class: 'card'}, el('h2', {}, 'Sign-off'), S.review.status === 'approved'
-      ? el('p', {}, pill('approved'), ` Approved by ${S.review.approved_by}${S.review.prepared_by ? ', prepared by ' + S.review.prepared_by : ''}.`)
-      : el('p', {}, pill(S.review.status), ' This report has not been approved. ', el('a', {href: '#/review'}, 'Go to Review →'))));
+    el('div', {class: 'card'}, el('h2', {}, 'Checks and sign-off'), el('div', {class: 'row'}, pill(r.checks.gate_open ? 'pass' : 'fail', r.checks.gate_open ? 'Sign-off gate open' : 'Sign-off gate closed'), pill(r.checks.warn ? 'warn' : 'pass', r.checks.warn === 1 ? '1 warning' : r.checks.warn + ' warnings'), pill(S.review.status),
+      el('span', {class: 'muted'}, S.review.status === 'approved' ? `Approved by ${S.review.approved_by}${S.review.prepared_by ? ', prepared by ' + S.review.prepared_by : ''}.` : 'Not approved yet.'), el('a', {href: '#/review', class: 'no-print'}, 'Review →')))].filter(Boolean));
+  return host;
 }
 
 /* ============================== Review ============================== */
@@ -448,10 +630,11 @@ async function saveDataset(title, data) {
 
 function viewData() {
   const editable = can('edit'), host = el('div'), pane = el('div');
-  const tabs = [['csv', 'Upload CSV'], ['budget', 'Import budget (Excel)'], ['json', 'Paste JSON'], ['sample', 'Load sample']];
+  const tabs = [['tb', 'Trial balance → MIS'], ['budget', 'Import budget (Excel)'], ['csv', 'Upload P&L CSV'], ['json', 'Paste JSON'], ['sample', 'Load sample']];
   const tabBar = el('div', {class: 'tabs', role: 'tablist'}, tabs.map(([k, t]) => el('button', {class: 'tab', role: 'tab', 'data-k': k, 'aria-selected': S.dataTab === k, onclick: () => { S.dataTab = k; tabBar.querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', b.dataset.k === k)); pane.replaceChildren(dataPane(k)); }}, t)));
   function dataPane(k) {
     if (!editable) return el('p', {class: 'muted'}, `Your role (${S.user.role}) can view data but not change it.`);
+    if (k === 'tb') return tbPane();
     if (k === 'csv') {
       const title = el('input', {type: 'text', placeholder: 'Name for this dataset', value: 'My report', maxlength: 100}), out = el('div', {style: 'margin-top:12px'});
       const file = el('input', {type: 'file', accept: '.csv,text/csv', hidden: true, onchange: async () => {
@@ -491,11 +674,20 @@ function viewData() {
           return el('tr', {}, el('td', {}, p.budget_line, p.shared_with.length ? el('div', {class: 'hint'}, 'shares a target with: ' + p.shared_with.join(', ')) : null), el('td', {}, s), el('td', {}, p.method === 'none' ? 'no match' : `${p.method} (${Math.round(p.confidence * 100)}%)`)); })))),
         el('div', {style: 'margin-top:10px'}, el('button', {class: 'btn', onclick: async () => {
           const confirmed = {}; for (const [k, s] of sel) if (s.value) confirmed[k] = s.value;
-          try { const a = await api('/api/insights/budget/apply', {method: 'POST', body: {rows: r.rows, lines: S.data.lines, confirmed}});
+          try {
+            if (S.data.lines.some(l => l.months)) {                                       // a report with monthly figures: budgets go month by month
+              const a = await api('/api/insights/budget/apply-monthly', {method: 'POST', body: {data: S.data, rows: r.rows, confirmed}});
+              if (!a.months_filled.length) { toast('No month in that file matches a month in this report. Check the headings (like Aug-26).', true); return; }
+              if (S.ws.demo) { await saveDataset((S.ws.title + ' + budget').slice(0, 100), a.data); return; }
+              await api(`/api/insights/datasets/${S.ws.active_id}`, {method: 'PUT', body: {data: a.data}});
+              toast(`Budget loaded for ${a.months_filled.join(', ')}.` + (a.not_months.length ? ` Ignored: ${a.not_months.join(', ')}.` : '')); await loadWorkspace(); location.hash = '#/pl'; return;
+            }
+            const a = await api('/api/insights/budget/apply', {method: 'POST', body: {rows: r.rows, lines: S.data.lines, confirmed}});
             const data = {...S.data, lines: a.lines.map(l => { const {months, ...rest} = l; return rest; }), months: [], period_months: []};
-            await saveDataset((S.ws.title + ' + budget').slice(0, 100), data); } catch (e) { toast(e.message, true); } }}, 'Apply budget and save as new dataset')));
+            await saveDataset((S.ws.title + ' + budget').slice(0, 100), data);
+          } catch (e) { toast(e.message, true); } }}, 'Apply the matched budget')));
     }});
-    return el('div', {}, el('p', {class: 'muted', style: 'margin-bottom:10px'}, 'Upload your finance team’s budget workbook. We find the month columns and line names, propose which of your lines each row belongs to, and you confirm. The result is saved as a new dataset (monthly detail is replaced by the imported totals).'),
+    return el('div', {}, el('p', {class: 'muted', style: 'margin-bottom:10px'}, 'Upload your finance team’s budget workbook. We find the month columns and line names, propose which of your lines each row belongs to, and you confirm. For a report built from trial balances the budget is loaded month by month into the current report (months in the file that match months in the report); otherwise the result is saved as a new dataset.'),
       el('button', {class: 'btn', onclick: () => file.click()}, 'Choose an Excel budget…'), file, out);
   }
   pane.replaceChildren(dataPane(S.dataTab));
@@ -508,6 +700,117 @@ function viewData() {
           el('td', {}, el('div', {class: 'row'}, d.id !== S.ws.active_id && editable ? el('button', {class: 'btn small', onclick: async () => { try { await api(`/api/insights/datasets/${d.id}/activate`, {method: 'POST'}); await loadWorkspace(); location.hash = '#/overview'; } catch (e) { toast(e.message, true); } }}, 'Use this') : null,
             d.id !== S.ws.active_id && editable ? el('button', {class: 'btn small danger', onclick: async () => { if (await dialog('Delete this dataset?', `“${d.title}” will be removed. This cannot be undone.`, {okLabel: 'Delete', danger: true})) { try { await api(`/api/insights/datasets/${d.id}`, {method: 'DELETE'}); await loadWorkspace(); location.hash = '#/data'; } catch (e) { toast(e.message, true); } } }}, 'Delete') : null)))))))),
     el('div', {class: 'card'}, el('h2', {}, 'Add data'), tabBar, pane)].filter(Boolean));
+  return host;
+}
+
+/* ============================== Trial balance -> MIS ============================== */
+const num2 = v => v == null || v === '' ? '—' : Number(v).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const SECTION_LABEL = {income: 'Income', expense: 'Expense', asset: 'Asset', liability: 'Liability', equity: 'Equity', ignore: 'Leave out'};
+const DEFAULT_GROUP = {income: 'Revenue', expense: 'Other expenses', asset: 'Current assets', liability: 'Current liabilities', equity: 'Equity', ignore: ''};
+
+function tbPane() {
+  const host = el('div'), st = {parsed: null, mapping: {}, rows: [], period: '', title: '', mode: 'new', q: '', onlyReview: true};
+  const groups = [...new Set((S.data.lines || []).map(l => l.group).filter(Boolean)), 'Revenue', 'Other income', 'Cost of sales', 'Employee cost', 'Marketing', 'Premises', 'Technology', 'Admin', 'Finance cost', 'Depreciation', 'Tax', 'Other expenses'].filter((g, i, a) => a.indexOf(g) === i);
+  const canAdd = !!(S.data.tb_periods && Object.keys(S.data.tb_periods).length);
+  const needsReview = a => !st.mapping[a.name].section || a.confidence < 0.8;
+
+  async function upload(file) {
+    const fd = new FormData(); fd.append('file', file);
+    host.replaceChildren(loadingBox('Reading ' + file.name + '…'));
+    try { begin(await api('/api/insights/tb/parse', {method: 'POST', form: fd})); } catch (e) { start(); host.prepend(errorBox(e.message)); }
+  }
+  async function useSample() {
+    try { const r = await fetch('/api/insights/tb/sample?period=Aug-26'); if (!r.ok) throw new Error('HTTP ' + r.status); upload(new File([await r.blob()], 'trial-balance-Aug-26.csv', {type: 'text/csv'})); }
+    catch (e) { toast(e.message, true); }
+  }
+  function begin(p) {
+    st.parsed = p; st.mapping = {}; st.rows = [];
+    for (const a of p.accounts) {                                                       // one row per ledger name (repeated names are placed together)
+      if (!st.mapping[a.name]) { st.mapping[a.name] = {section: a.section || '', group: a.group || '', line: a.line}; st.rows.push({...a, debit: Number(a.debit), credit: Number(a.credit)}); }
+      else { const r = st.rows.find(x => x.name === a.name); r.debit += Number(a.debit); r.credit += Number(a.credit); }
+    }
+    st.period = p.period_guess || ''; st.mode = canAdd ? 'add' : 'new'; st.title = canAdd || S.data.tb_periods ? S.ws.title : (S.data.client_name && !S.ws.demo ? S.data.client_name : 'My company');
+    st.onlyReview = st.rows.some(needsReview); drawAll();
+  }
+
+  /* step 1: choose a file */
+  function start() {
+    const file = el('input', {type: 'file', accept: '.csv,.xlsx,text/csv', hidden: true, onchange: () => { if (file.files[0]) upload(file.files[0]); }});
+    const drop = el('div', {class: 'dropzone', tabindex: '0', role: 'button', 'aria-label': 'Choose a trial balance file', onclick: () => file.click(), onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); file.click(); } },
+      ondragover: e => { e.preventDefault(); drop.classList.add('over'); }, ondragleave: () => drop.classList.remove('over'), ondrop: e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); }},
+      el('b', {}, 'Drop a trial balance here'), ' or click to choose a file', el('div', {class: 'hint'}, 'CSV or Excel (.xlsx) · one file per month'));
+    host.replaceChildren(
+      el('p', {class: 'muted', style: 'margin-bottom:12px'}, 'Upload your trial balance and we build the MIS: we find the columns, propose where each ledger goes (income, expense, asset ...), you check it, and the P&L, balance sheet and checks are created. Add each month the same way to get trends.'),
+      drop, file,
+      el('div', {class: 'row', style: 'margin-top:12px'}, el('button', {class: 'btn sec', onclick: useSample}, 'Try the sample trial balance'), el('a', {class: 'btn sec', href: '/api/insights/tb/sample', download: 'trial-balance-template.csv'}, 'Download the sample as a template')),
+      el('details', {style: 'margin-top:14px'}, el('summary', {style: 'cursor:pointer;font-weight:600'}, 'What the file should look like'),
+        el('ul', {class: 'muted', style: 'margin:8px 0 0 20px;font-size:.88rem;line-height:1.7'}, el('li', {}, 'A header row with the account name (Account, Ledger, Particulars …) and either Debit and Credit columns or a single Amount or Balance column.'),
+          el('li', {}, 'Optional: an account Code column and a Group or Type column (they help place the ledgers).'),
+          el('li', {}, 'Balances may be written 1,200.00 Dr, or in brackets for negatives. Title rows above the table and a Total row below it are fine.'),
+          el('li', {}, 'One file is one month: the movement for that month on income and expense accounts, and the closing balance on the others.'))));
+  }
+
+  /* steps 2-4: check, place, build */
+  function drawAll() {
+    const p = st.parsed, t = p.totals, lay = p.layout, tbody = el('tbody'), preview = el('div', {class: 'tbpreview'});
+    const period = el('input', {type: 'text', value: st.period, placeholder: 'e.g. Aug-26', maxlength: 20, 'aria-label': 'Month of this trial balance', oninput: e => { st.period = e.target.value; }});
+    const title = el('input', {type: 'text', value: st.title, maxlength: 100, 'aria-label': 'Report name', disabled: st.mode === 'add', oninput: e => { st.title = e.target.value; }});
+    const search = el('input', {type: 'search', placeholder: 'Find a ledger…', value: st.q, 'aria-label': 'Find a ledger', oninput: e => { st.q = e.target.value; rows(); }});
+    const only = el('label', {class: 'inline'}, el('input', {type: 'checkbox', checked: st.onlyReview, onchange: e => { st.onlyReview = e.target.checked; rows(); }}), 'Show only ledgers that need a decision');
+    function calc() {
+      let inc = 0, exp = 0, unplaced = 0, unplacedValue = 0;
+      for (const a of st.rows) { const m = st.mapping[a.name], net = a.debit - a.credit;
+        if (m.section === 'income') inc += -net; else if (m.section === 'expense') exp += net; else if (!m.section) { unplaced++; unplacedValue += Math.abs(net); } }
+      preview.replaceChildren(el('div', {class: 'kpis', style: 'margin:0'}, kpi('Income', num2(inc), 'preview'), kpi('Expenses', num2(exp), 'preview'), kpi('Profit', num2(inc - exp), 'preview', inc - exp >= 0 ? 'ok' : 'bad'),
+        kpi('Not placed', String(unplaced), unplaced ? `${num2(unplacedValue)} left out until placed` : 'every ledger is placed', unplaced ? 'warn' : 'ok')));
+    }
+    function rows() {
+      const q = st.q.trim().toLowerCase(), order = {income: 0, expense: 1, asset: 2, liability: 3, equity: 4, ignore: 5};
+      const list = st.rows.filter(a => (!st.onlyReview || needsReview(a)) && (!q || (a.name + ' ' + a.code + ' ' + a.tb_group).toLowerCase().includes(q)))
+        .sort((x, y) => (needsReview(y) - needsReview(x)) || ((order[st.mapping[x.name].section] ?? 9) - (order[st.mapping[y.name].section] ?? 9)) || x.name.localeCompare(y.name));
+      tbody.replaceChildren(...(list.length ? list.map(a => {
+        const m = st.mapping[a.name], review = needsReview(a);
+        const sec = el('select', {'aria-label': 'Section for ' + a.name, onchange: e => { m.section = e.target.value; if (m.section && (!m.group || Object.values(DEFAULT_GROUP).includes(m.group))) m.group = DEFAULT_GROUP[m.section]; grp.value = m.group; grp.disabled = !m.section || m.section === 'ignore'; calc(); }},
+          el('option', {value: ''}, '— not placed —'), ...Object.entries(SECTION_LABEL).map(([v, t2]) => el('option', {value: v, selected: m.section === v}, t2)));
+        const grp = el('input', {type: 'text', list: 'tb-groups', value: m.group, maxlength: 40, 'aria-label': 'Group for ' + a.name, disabled: !m.section || m.section === 'ignore', oninput: e => { m.group = e.target.value; }});
+        return el('tr', {class: review ? 'review' : ''}, el('td', {}, a.name, a.code ? el('span', {class: 'hint'}, '  ' + a.code) : null, a.tb_group ? el('div', {class: 'hint'}, a.tb_group) : null),
+          el('td', {class: 'num'}, a.debit ? num2(a.debit) : ''), el('td', {class: 'num'}, a.credit ? num2(a.credit) : ''), el('td', {}, sec), el('td', {}, grp),
+          el('td', {}, m.section ? pill(a.confidence >= 0.8 ? 'ok' : 'warn', a.method === 'saved' ? 'remembered' : a.method === 'tb-type' ? 'from file' : a.method === 'name-rule' ? 'by name' : a.method === 'group-hint' ? 'by group · check' : a.method === 'code' ? 'by code · check' : 'you chose') : pill('fail', 'needs you')));
+      }) : [el('tr', {}, el('td', {colspan: 6}, stateBox('Nothing to show', st.onlyReview ? 'Every ledger has a confident placement. Untick the filter to see them all.' : 'No ledger matches.'))) ]));
+      calc();
+    }
+    const needN = st.rows.filter(needsReview).length;
+    host.replaceChildren(
+      el('div', {class: 'banner ' + (t.balanced ? 'ok' : 'warn')}, t.balanced ? el('b', {}, 'Balanced ✓ ') : el('b', {}, 'Does not balance. '),
+        `${p.filename}: ${t.accounts} ledgers · debit ${num2(t.debit)} · credit ${num2(t.credit)}` + (t.balanced ? '.' : ` · out by ${num2(Math.abs(Number(t.difference)))}.`)),
+      el('p', {class: 'hint', style: 'margin:-4px 0 10px'}, `Columns used (header on row ${lay.header_row}): ` + Object.entries(lay.headers).map(([k, v]) => `${k} → “${v}”`).join(' · ') + (p.skipped.length ? ` · skipped rows: ${p.skipped.join(', ')}` : '')),
+      ...p.warnings.map(w => el('div', {class: 'banner warn'}, w)), ...lay.notes.map(n => el('div', {class: 'banner info'}, n)),
+      el('div', {class: 'row', style: 'margin:6px 0 14px;align-items:flex-end'}, el('label', {class: 'f'}, 'Month this file is for', period),
+        el('label', {class: 'f grow'}, canAdd && st.mode === 'new' || !canAdd ? 'Report name' : 'Report', title),
+        canAdd ? el('div', {class: 'row'}, el('label', {class: 'inline'}, el('input', {type: 'radio', name: 'tbmode', checked: st.mode === 'add', onchange: () => { st.mode = 'add'; st.title = S.ws.title; drawAll(); }}), `Add to “${S.ws.title}”`),
+          el('label', {class: 'inline'}, el('input', {type: 'radio', name: 'tbmode', checked: st.mode === 'new', onchange: () => { st.mode = 'new'; st.title = 'My company'; drawAll(); }}), 'Start a new report')) : null),
+      el('h3', {style: 'font-size:1rem;margin-bottom:4px'}, 'Where does each ledger go?'),
+      el('p', {class: 'muted', style: 'margin-bottom:8px;font-size:.88rem'}, needN ? `${needN} ledger(s) need a decision (shown first). The rest were placed with confidence: change any of them if you disagree. Your choices are remembered for next month.` : 'Every ledger was placed with confidence. Check them, then build.'),
+      el('div', {class: 'row', style: 'margin-bottom:8px'}, search, only),
+      el('div', {class: 'tablewrap'}, el('table', {}, el('thead', {}, el('tr', {}, [['Ledger', ''], ['Debit', 'num'], ['Credit', 'num'], ['Goes in', ''], ['Group / MIS line', ''], ['Placed', '']].map(([h, c]) => el('th', {class: c}, h)))), tbody)),
+      el('datalist', {id: 'tb-groups'}, groups.map(g => el('option', {value: g}))),
+      el('h3', {style: 'font-size:1rem;margin:16px 0 6px'}, 'Preview'), preview,
+      el('div', {class: 'row', style: 'margin-top:14px'},
+        el('button', {class: 'btn', id: 'tb-build', onclick: async ev => {
+          const btn = ev.currentTarget; if (!st.period.trim()) { toast('Enter the month this file is for, like Aug-26.', true); period.focus(); return; }
+          btn.disabled = true; btn.textContent = 'Building…';
+          try {
+            const res = await api('/api/insights/tb/build', {method: 'POST', body: {accounts: p.accounts.map(a => ({name: a.name, code: a.code, group: a.tb_group, debit: a.debit, credit: a.credit})), mapping: st.mapping, period: st.period, title: st.title, mode: st.mode}});
+            const s = res.summary; toast(`Built ${res.period}: income ${num2(s.income)}, profit ${num2(s.profit)}` + (s.unmapped ? `. ${s.unmapped} ledger(s) are not placed.` : '.'));
+            await loadWorkspace(); location.hash = '#/overview';
+          } catch (e) { toast(e.message, true); btn.disabled = false; btn.textContent = 'Build the MIS'; }
+        }}, 'Build the MIS'),
+        el('button', {class: 'btn sec', onclick: () => { st.parsed = null; start(); }}, 'Choose a different file'),
+        el('span', {class: 'hint'}, 'Nothing is saved until you build.')));
+    rows();
+  }
+  start();
+  if (parseHash().param === 'tb-sample') useSample();                                   // a link to #/data/tb-sample runs the sample straight away
   return host;
 }
 

@@ -285,3 +285,38 @@ def apply_budget(lines: Iterable[dict], budget_rows: Iterable[dict], confirmed: 
         amounts = row["amounts"] if months is None else {m: v for m, v in row["amounts"].items() if m in months}
         totals[target] = totals.get(target, Decimal(0)) + sum((to_decimal(v) for v in amounts.values()), Decimal(0))
     return [dict(ln, budget=totals[ln["line"]]) if ln.get("line") in totals else dict(ln) for ln in lines]
+
+
+def apply_budget_monthly(lines: Iterable[dict], budget_rows: Iterable[dict], confirmed: dict[str, str]) -> tuple[list[dict], list[str], list[str]]:
+    """Fill the **per-month** budget of lines that carry monthly figures, from the budget rows a person confirmed.
+
+    Month headings in the file ("Apr-26", "April 2026", "2026-04") are matched to the lines' months after normalising both. Budgets are
+    *replaced* for the months the file covers (so loading the same file twice does not double them); rows aimed at one line add together.
+    Returns ``(lines, months_filled, headings_that_were_not_months)``.
+    """
+    import copy
+
+    from .trial_balance import month_key, normalize_month
+
+    out = copy.deepcopy(list(lines))
+    index = {ln["line"]: ln for ln in out}
+    rows = [r for r in budget_rows if index.get(confirmed.get(r["line"], ""))]
+    filled: set[str] = set()
+    skipped: set[str] = set()
+    for r in rows:                                                   # first clear what this file is about to set
+        for label in r["amounts"]:
+            m = normalize_month(label)
+            if m:
+                cell = index[confirmed[r["line"]]].setdefault("months", {}).setdefault(m, {"actual": 0, "budget": 0})
+                cell["budget"] = 0
+    for r in rows:
+        ln = index[confirmed[r["line"]]]
+        for label, v in r["amounts"].items():
+            m = normalize_month(label)
+            if not m:
+                skipped.add(str(label))
+                continue
+            cell = ln["months"][m]
+            cell["budget"] = to_decimal(cell.get("budget")) + to_decimal(v)
+            filled.add(m)
+    return out, sorted(filled, key=month_key), sorted(skipped)

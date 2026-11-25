@@ -365,7 +365,10 @@ def test_the_app_files_are_wired_to_the_api():
     c = TestClient(app)
     js = c.get("/insights/app.js").text
     for path in ("/api/auth/login", "/api/auth/me", "/api/insights/workspace", "/api/insights/analyze", "/api/insights/report/mis", "/api/insights/budget/upload",
-                 "/api/insights/review/", "/api/insights/datasets", "/api/auth/users"):
+                 "/api/insights/review/", "/api/insights/datasets", "/api/auth/users", "/api/insights/tb/parse", "/api/insights/tb/build", "/api/insights/tb/sample",
+                 "/api/insights/budget/apply-monthly"):
         assert path in js, path
     assert "innerHTML" not in js                                                                       # all text goes through textContent
+    for needle in ("chartWaterfall", "chartDonut", "chartBars", "chartHBars", "tbPane", "tileDialog"):   # the report charts and the trial balance flow are present
+        assert needle in js, needle
     assert '<script src="/insights/app.js">' in c.get("/insights").text

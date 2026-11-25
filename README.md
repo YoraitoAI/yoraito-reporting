@@ -53,15 +53,24 @@ the existing `/api/...` endpoints of the older dashboard are unchanged.
   **drill down** (month by month, comments on that line). Choose a month, quarter or the whole year from the top bar, and the units (thousands, lakhs, millions, crores).
 - **Analysis** (drivers by group, % of revenue, month on month, run-rate) and **Revenue FX** (variance split into volume and exchange rate).
 - **Checks**: trial balance balances, assets = liabilities + equity, profit ties out, mapping and budget coverage, duplicate and negative lines, spikes. A critical failure blocks sign-off.
-- **Reports**: commentary, a management workbook (`.xlsx`, variances and totals are live formulas) and a print view.
+- **Reports**: a chart-based report: income, expenses and profit by month; a **profit bridge** (budget profit to actual profit through the biggest drivers); donuts for where the money goes and comes from; budget vs actual by group; costs as a share of revenue; the volume-vs-exchange-rate split; and **your own charts** (pick lines and a type: bars, stacked, line, area, donut). Plus the commentary, a management workbook (`.xlsx`, variances and totals are live formulas) and print/PDF.
 - **Review & sign-off**: submit, approve, reject or reopen as the signed-in person; comments; a tamper-evident audit trail. Approval is blocked by a critical check and dropped if the data changes.
-- **Data**: saved datasets (a sample is loaded the first time), upload a CSV, paste JSON, or import a budget from Excel (it proposes matches; you confirm).
+- **Data**: **upload a trial balance and the MIS is built** (see below); saved datasets (a sample is loaded the first time); import a budget from Excel month by month (it proposes matches; you confirm); or upload a P&L CSV / paste JSON.
 - **Users** (admin) and **My account** (change password).
+
+**From trial balance to MIS.** On **Data -> Trial balance -> MIS**: upload a CSV or Excel trial balance (or click *Try the sample trial balance*).
+The layout is read from the header text, never guessed from the numbers, and shown back to you (which column is Debit, which row is the header, which rows were skipped).
+Each ledger is then *proposed* a place (income, expense, asset, liability, equity) from, in order: a choice you made before, the file's own Type column, keywords in the name
+("salaries" -> Employee cost), the file's group text, and the account-code convention. Ledgers that need a decision are listed first; you confirm or change them, and your
+choices are remembered for next month. Building creates the P&L and balance sheet in `Decimal` and runs the checks. One file is one month: the month's movement on income and
+expense accounts and the closing balance on the others. Add each month to the same report for trends, then import the budget month by month. An unplaced ledger is left out and
+shows up as a balance-sheet imbalance, which closes the sign-off gate, so a missing ledger cannot go unnoticed.
 
 ```
 POST /api/auth/login | logout        GET /api/auth/me        GET/POST/PATCH/DELETE /api/auth/users
 GET  /api/insights/workspace         POST /api/insights/analyze         POST /api/insights/report/mis
-GET/POST/PUT/DELETE /api/insights/datasets[/{id}[/activate]]          POST /api/insights/budget/upload | apply
+GET/POST/PUT/DELETE /api/insights/datasets[/{id}[/activate]]          POST /api/insights/budget/upload | apply | apply-monthly
+GET  /api/insights/tb/sample        POST /api/insights/tb/parse | build
 GET/POST /api/insights/review/{id}[/status|/comment|/submit|/approve|/reject|/reopen]
 ```
 

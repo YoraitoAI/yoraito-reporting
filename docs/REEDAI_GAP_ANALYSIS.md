@@ -19,6 +19,8 @@ module's *title* but implement a fraction of it.
 | `App.jsx`, `Sidebar.jsx`, `Topbar.jsx` | App shell: collapsible sidebar with icons filtered by role, period picker, units dropdown, loading/error/empty states | none | the same shell: sidebar, period and units in the top bar, role-aware navigation |
 | `auth.py`, `LoginScreen.jsx`, `AuthContext.jsx`, `AdminUsers.jsx` | Login gate, PBKDF2 hashes, server-side sessions, roles, user admin, expired-session handling | no login | `auth.py` + login screen + Users and My account pages (admin / approver / preparer / viewer) |
 | `DataView.jsx`, `budget.py` upload | Upload data and a budget workbook; propose-then-confirm matching | none | Data page: saved datasets (sample seeded), CSV upload, paste JSON, Excel budget import |
+| `tb_importer.py`, `tb_layout_detect.py`, `mapping.py`, `mapping_suggester.py`, `Unmapped.jsx` | Upload a trial balance, detect its layout from the header text, map ledgers to MIS lines (propose, human confirms), list the unmapped, build P&L and balance sheet | `ingest_trial_balance` stored JSON rows (through `yoraito-core`), `mappings.py` had five keyword rules; no upload page, no pipeline | `trial_balance.py` (layouts, Dr/Cr, title and total rows), `tb_mapping.py` (rules, saved choices, statements, period merge), Data -> Trial balance -> MIS |
+| `Reports.jsx` | A canvas of chart tiles (bar, line, area, stacked, donut/pie) with lines you choose, by month | a table and a text block | Reports page: monthly trend, profit bridge, donuts, group and cost charts, FX chart, plus your own chart tiles |
 
 ## Deliberately NOT brought over
 
@@ -46,6 +48,9 @@ and email-approval links. They belong to reedai's close and payables products (t
   `web/app.py` was booted against a throwaway stub of `yoraito_core` to confirm the router is mounted. Run the full suite
   with `yoraito-core` checked out as a sibling before merging.
 * The new screens are a separate app at `/insights`, not tabs in the React app, for the reason above.
+* The trial balance importer reads CSV and `.xlsx` only (not Tally XML or old `.xls`), assumes **one file per month** (movement for income and expense accounts, closing balance for the rest) and does not convert year-to-date trial balances into monthly ones.
+* The ledger-to-MIS rules are generic English keywords plus the account-code convention; they are a starting point, which is why every ledger is shown for confirmation.
+* Custom chart tiles are saved in the browser (per dataset), not on the server.
 * **Sessions are in memory**: restarting the server signs everyone out. There is no password-reset email; an admin resets a password on the Users page.
 * The new login protects `/insights` and its API only; the older dashboard's endpoints are unchanged.
 * Reedai's multi-client switching, Tally connector, payroll and month-end checklist are still not brought over (see above).

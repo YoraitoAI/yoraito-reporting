@@ -27,7 +27,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from yoraito_reporting import analysis, auth, budget, checks, executive_summary, mis_report, revenue_fx
+from yoraito_reporting import analysis, auth, budget, checks, executive_summary, mis_report, revenue_fx, tb_mapping, trial_balance
 from yoraito_reporting.datasets import DatasetError, DatasetStore
 from yoraito_reporting.events import EventLog
 from yoraito_reporting.review import ReviewError, ReviewStore, data_hash
@@ -276,6 +276,9 @@ def run_analysis(data: dict) -> dict:
                                     for ln in lines if ln.get("months")}
     check_input = dict(data)
     check_input["lines"] = use
+    tb_entry = (data.get("tb_periods") or {}).get((picked or months or [""])[-1])        # checks use the trial balance of the period on screen
+    if tb_entry:
+        check_input.update({k: tb_entry[k] for k in ("tb", "balance_sheet", "mapped", "unmapped", "unmapped_value") if k in tb_entry})
     if series and months:
         income_total = bva["income"]["actual"] or Decimal(0)
         check_input.update(series=series, months=months, spike_floor=data.get("spike_floor", income_total * Decimal("0.005")))
@@ -420,6 +423,94 @@ def api_budget_apply(body: dict, user: dict = Depends(require("edit"))):
     return _json({"lines": lines})
 
 
+# -- trial balance -> MIS -----------------------------------------------------------------------------------------
+
+@router.get("/api/insights/tb/sample")
+def api_tb_sample(period: str = "Aug-26", user: dict = Depends(require("view"))):
+    """A balanced sample trial balance (also the template showing the layout) for one month, as CSV."""
+    p = trial_balance.normalize_month(period) or "Aug-26"
+    return Response(content=trial_balance.sample_trial_balance_csv(p), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="trial-balance-{p}.csv"'})
+
+
+@router.post("/api/insights/tb/parse")
+async def api_tb_parse(file: UploadFile = File(...), user: dict = Depends(require("edit"))):
+    """Read a trial balance file and propose where each ledger goes in the MIS. Nothing is saved."""
+    raw = await file.read(MAX_UPLOAD + 1)
+    if len(raw) > MAX_UPLOAD:
+        raise HTTPException(status_code=413, detail=f"File too large (limit {MAX_UPLOAD // (1024 * 1024)} MB).")
+    try:
+        grid = trial_balance.read_grid(raw, file.filename or "")
+        res = trial_balance.parse_trial_balance(grid)
+    except trial_balance.TrialBalanceError as exc:
+        raise _bad(exc) from None
+    proposals = tb_mapping.propose(res["accounts"], tb_mapping.MappingStore(data_folder()).get())
+    accounts = [{**p, "debit": a["debit"], "credit": a["credit"]} for a, p in zip(res["accounts"], proposals)]
+    lay = res["layout"]
+    return _json({"filename": file.filename, "period_guess": trial_balance.guess_period(file.filename or "", grid), "totals": res["totals"], "warnings": res["warnings"],
+                  "skipped": res["skipped"], "layout": {"header_row": lay["header_row"], "headers": lay["headers"], "mode": lay["mode"], "notes": lay["notes"]},
+                  "accounts": accounts, "sections": list(tb_mapping.SECTIONS)})
+
+
+@router.post("/api/insights/tb/build")
+def api_tb_build(body: dict, user: dict = Depends(require("edit"))):
+    """Build the MIS from a trial balance and the mapping a person confirmed; saves it as a dataset (new, or one more period of the active one)."""
+    try:
+        accounts = [{"name": str(a["name"]).strip(), "code": str(a.get("code", "")), "group": str(a.get("group", "")),
+                     "debit": budget.to_decimal(a.get("debit"), "debit"), "credit": budget.to_decimal(a.get("credit"), "credit")} for a in body["accounts"]]
+        if not accounts or any(not a["name"] for a in accounts):
+            raise ValueError("accounts must be a non-empty list with a name on every row")
+        mapping = body.get("mapping") or {}
+        bad = sorted({str(m.get("section")) for m in mapping.values() if m.get("section") not in (None, "") and m.get("section") not in tb_mapping.SECTIONS})
+        if bad:
+            raise ValueError(f"unknown section(s): {', '.join(bad)}. Use one of: {', '.join(tb_mapping.SECTIONS)}")
+        mapping = {n: m for n, m in mapping.items() if m.get("section")}
+        period = trial_balance.normalize_month(body.get("period"))
+        if not period:
+            raise ValueError(f"{body.get('period')!r} is not a month: use something like Aug-26 or 2026-08.")
+        stm = tb_mapping.build_statements(accounts, mapping)
+        if not stm["pl"]:
+            raise ValueError("No income or expense ledger is mapped, so there is nothing to report. Place the ledgers first.")
+        totals = {"debit": sum((a["debit"] for a in accounts), Decimal(0)), "credit": sum((a["credit"] for a in accounts), Decimal(0))}
+        store = _datasets()
+        title = str(body.get("title") or "Trial balance report").strip()[:100]
+        if body.get("mode") == "add":
+            active = store.ensure_seeded(demo_data)
+            rec = store.get(active)
+            if not rec["data"].get("tb_periods"):
+                raise ValueError("The active dataset was not built from trial balances, so a period cannot be added to it. Build a new dataset instead.")
+            data = _validated(tb_mapping.merge_period(rec["data"], period, stm, totals))
+            store.save(active, data, title=rec["title"])
+            ds_id, ds_title = active, rec["title"]
+        else:
+            data = _validated(tb_mapping.merge_period(None, period, stm, totals, title=title))
+            rec = store.create(title, data)
+            store.activate(rec["id"])
+            ds_id, ds_title = rec["id"], rec["title"]
+        remembered = tb_mapping.MappingStore(data_folder()).remember(mapping) if body.get("remember", True) else 0
+    except HTTPException:
+        raise
+    except (ValueError, KeyError, TypeError, DatasetError) as exc:
+        raise _bad(exc) from None
+    return _json({"id": ds_id, "title": ds_title, "period": period, "remembered": remembered,
+                  "summary": {"income": stm["income"], "expenses": stm["expenses"], "profit": stm["profit"], "mapped": stm["mapped"], "unmapped": stm["unmapped"],
+                              "unmapped_accounts": stm["unmapped_accounts"], "balance_sheet": stm["balance_sheet"],
+                              "balanced": abs(totals["debit"] - totals["credit"]) <= Decimal("0.5")}}, 201)
+
+
+@router.post("/api/insights/budget/apply-monthly")
+def api_budget_apply_monthly(body: dict, user: dict = Depends(require("edit"))):
+    """Fill per-month budgets on a dataset that has monthly figures, from confirmed budget matches. Returns the updated dataset (not saved)."""
+    try:
+        rows = [{"line": r["line"], "amounts": {m: budget.to_decimal(v) for m, v in r["amounts"].items()}} for r in body["rows"]]
+        data = body["data"]
+        lines, months, skipped = budget.apply_budget_monthly(data["lines"], rows, body.get("confirmed") or {})
+    except (ValueError, KeyError, TypeError) as exc:
+        raise _bad(exc) from None
+    data = {**data, "lines": lines, "months": sorted({*(data.get("months") or []), *months}, key=trial_balance.month_key)}
+    return _json({"data": data, "months_filled": months, "not_months": skipped})
+
+
 # -- review and sign-off ------------------------------------------------------------------------------------------
 
 def _rid(report_id: str) -> str:
@@ -432,7 +523,7 @@ def _fingerprint(data: dict | None) -> str | None:
     """What a decision is about: the numbers, not the presentation."""
     if not data:
         return None
-    keys = ("lines", "tb", "trial_balance", "balance_sheet", "fx_lines", "mapped", "unmapped", "period_months", "tolerance_pct",
+    keys = ("lines", "tb", "tb_periods", "trial_balance", "balance_sheet", "fx_lines", "mapped", "unmapped", "period_months", "tolerance_pct",
             "reported_profit", "tax", "reported_pat")
     return data_hash({k: data[k] for k in keys if k in data})
 

@@ -109,3 +109,14 @@ dialog h3 { margin-bottom:8px; } dialog p { color:var(--muted); font-size:.9rem;
 
 @media (max-width:900px) { .app { --side-w:68px; } .side .dataset, .side .brand, .side .label, .side .who { display:none; } .main { padding:0 14px 30px; } .grid2 { grid-template-columns:1fr; } .audit li { grid-template-columns:1fr; } }
 @media print { .side, .topbar, .no-print, #toast, .footer { display:none !important; } .main { padding:0; max-width:none; } body { background:#fff; } .card { box-shadow:none; border:1px solid #ccc; break-inside:avoid; } }
+
+/* charts, report tiles, trial balance upload */
+.chartcard svg.chart { margin-top:6px; } .chartcard h2 { font-size:1rem; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)); gap:16px; margin-bottom:16px; } .tiles > .card { margin-bottom:0; }
+.donut { display:flex; gap:18px; align-items:center; flex-wrap:wrap; } .donut .ring { width:190px; flex-shrink:0; }
+.dlegend { flex:1; min-width:190px; font-size:.84rem; } .drow { display:grid; grid-template-columns:12px 1fr auto; gap:8px; align-items:center; margin:5px 0; } .drow b { width:10px; height:10px; border-radius:3px; } .drow .v { color:var(--soft); font-variant-numeric:tabular-nums; white-space:nowrap; }
+.picklist { max-height:220px; overflow-y:auto; border:1px solid var(--line); border-radius:8px; padding:6px 10px; } .pick { display:flex; align-items:center; gap:8px; padding:3px 0; font-size:.88rem; cursor:pointer; }
+label.inline { display:flex; align-items:center; gap:6px; font-size:.86rem; color:var(--ink); font-weight:500; }
+.dropzone { border:2px dashed #b9c0e6; border-radius:12px; padding:30px; text-align:center; background:var(--brand-l); cursor:pointer; transition:.15s; } .dropzone:hover, .dropzone.over { background:#dfe5ff; border-color:var(--brand); } .dropzone b { color:var(--brand); }
+tr.review td { background:#fffaf0; } .tbpreview .kpi { padding:10px 14px; } td input[type=text] { width:100%; min-width:130px; padding:5px 8px; font-size:.84rem; } td select { padding:5px 8px; font-size:.84rem; }
+@media print { .tiles { grid-template-columns:1fr 1fr; } svg.chart { max-height:260px; } }
