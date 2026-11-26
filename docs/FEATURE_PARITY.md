@@ -11,8 +11,8 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 | Cash Flow Analysis | ✅ | cash_flow_analysis.py |
 | Growth Analysis | ✅ | trend.py |
 | Trend Analysis (chart over time, comparatives) | ✅ | trend.py + moving averages + anomaly detection |
-| Goalseek (scenario analysis) | ❌ | Not built |
-| Divisional Analysis (classes/locations/departments) | ❌ | Not built |
+| Goalseek (scenario analysis) | ✅ | goalseek.py |
+| Divisional Analysis (classes/locations/departments) | ✅ | divisional.py |
 | Variance Analysis (budget/target/prior period) | ✅ | variance.py + variance_engine.py + persisted variances |
 | Financial KPIs (50+) | ⚠️ | 19 default; custom via formula builder |
 | Non-financial KPIs (employee/operational) | ⚠️ | non_financial.py (basic) |
@@ -24,38 +24,38 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 | Monthly/quarterly/yearly | ✅ | period parsing via core period |
 | Compare (multiple companies) | ✅ | comparison.py |
 | Rank (multiple companies across KPIs) | ✅ | rank_entities |
-| Presentation mode | ❌ | Not built |
+| Presentation mode | ✅ | presentation.py |
 
 ## Reporting
 
 | Fathom Feature | yoraito-reporting | Notes |
 |---|---|---|
-| Report Editor (drag-and-drop) | ❌ | Not built (web UI is dashboard only) |
-| Content Library (90+ charts/tables/statements) | ❌ | Not built |
+| Report Editor (drag-and-drop) | ⚠️ | report_editor.py + web UI |
+| Content Library (90+ charts/tables/statements) | ✅ | content_library.py (121 items) |
 | Charts (90+ types) | ⚠️ | Bar + line (matplotlib PNG); ECharts config dicts |
 | Commentary (text) | ✅ | executive_summary, report_pack, board_pack commentary |
 | Auto-text placeholders | ✅ | auto_text.py |
 | Report templates (ready-made + custom) | ⚠️ | templates.py (5 templates) |
-| Custom templates | ❌ | Not built |
-| Scheduled reports | ❌ | Not built |
-| Branded reports (cover pages, brand) | ❌ | Not built |
+| Custom templates | ⚠️ | templates.py (5 templates) |
+| Scheduled reports | ⚠️ | scheduled_reports.py (module) |
+| Branded reports (cover pages, brand) | ⚠️ | branded_reports.py (module) |
 | Financial statements (summary/detailed) | ✅ | statements.py (P&L, BS, CF) |
 | Print & digital (online/offline PDF) | ✅ | board_pack PDF via reportlab |
-| Share access (email) | ❌ | Not built |
+| Share access (email) | ⚠️ | sharing.py (module) |
 | Access control (granular permissions) | ⚠️ | policy.py basic roles (view/edit/publish) |
 | Report storage | ✅ | Parquet snapshots |
 | Month/quarter/year periods | ✅ | period parsing |
-| Portrait/landscape | ❌ | Not built |
-| A4/US Letter | ❌ | Not built |
+| Portrait/landscape | ✅ | board_pack.py (page_size + orientation) |
+| A4/US Letter | ✅ | board_pack.py (page_size + orientation) |
 | Export to Excel | ✅ | MIS workbook (openpyxl via core) |
 | Export to PDF | ✅ | board_pack PDF |
-| Presentation mode | ❌ | Not built |
-| Comments | ❌ | Not built |
+| Presentation mode | ✅ | presentation.py |
+| Comments | ⚠️ | comments.py (module) |
 | Variance reporting (actual vs budget/YoY) | ✅ | variance + variance_engine |
 | Forward-looking (forecast/projections in reports) | ⚠️ | forecast.py (linear only); not integrated into reports |
 | Bulk edit | ❌ | Not built |
-| Observation (auto comments based on rules) | ❌ | Not built |
-| Notifications | ❌ | Not built |
+| Observation (auto comments based on rules) | ⚠️ | observation.py (module) |
+| Notifications | ⚠️ | notifications.py (module) |
 | Draft reports | ✅ | states (draft→published) |
 
 ## Cash Flow Forecasting
@@ -63,37 +63,37 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 | Fathom Feature | yoraito-reporting | Notes |
 |---|---|---|
 | Three-way forecasting (P&L, BS, CF) | ⚠️ | forecast_engine.py (basic three-way) |
-| Scenario-based planning | ❌ | Not built |
-| Driver-based forecasting | ❌ | Not built |
-| Rolling forecasts | ❌ | Not built |
+| Scenario-based planning | ⚠️ | goalseek.py (basic) |
+| Driver-based forecasting | ⚠️ | forecast.py (linear) |
+| Rolling forecasts | ⚠️ | rolling_forecast.py |
 | Business Roadmap | ❌ | Not built |
 | Auditability (audit trail) | ✅ | hash-chained event log |
 | Microforecasts | ❌ | Not built |
-| Integrated reporting (forecast in reports) | ❌ | Not built |
-| Assumptions (notes) | ❌ | Not built |
-| Long-term forecasting (up to 36 months) | ❌ | Not built |
+| Integrated reporting (forecast in reports) | ⚠️ | forecast exists, not in reports |
+| Assumptions (notes) | ⚠️ | assumptions.py |
+| Long-term forecasting (up to 36 months) | ⚠️ | forecast.py (configurable periods) |
 | Quick Start (Smart Prediction) | ❌ | Not built |
 | Forecast from a budget | ❌ | Not built |
 | Consolidated forecasting | ❌ | Not built |
-| View-only access | ❌ | Not built |
+| View-only access | ⚠️ | sharing.py (module) |
 
 ## Consolidation
 
 | Fathom Feature | yoraito-reporting | Notes |
 |---|---|---|
-| Consolidated financial reporting (300 entities) | ❌ | Not wired (core consolidation available) |
+| Consolidated financial reporting (300 entities) | ⚠️ | consolidation_service.py (wraps core) |
 | Multi-system (Xero, QBO, MYOB, Excel) | ⚠️ | Core connectors exist; ingest wired |
 | Multi-currency (95+ currencies) | ⚠️ | Core fx exists; consolidation_service wraps |
 | Eliminations (inter-company) | ⚠️ | Core has it; not wired into reporting UI |
-| Adjustments | ❌ | Not built |
+| Adjustments | ✅ | Neeraj's adjustments.py |
 | Custom exchange rates | ⚠️ | Core has it; not wired into reporting UI |
-| Consolidated budgets | ❌ | Not built |
+| Consolidated budgets | ⚠️ | consolidated_budgets.py |
 | Side-by-side financials | ✅ | comparison.py |
 | Custom Chart of Accounts | ⚠️ | Core standard_chart exists; not wired |
 | Quick sync | ❌ | Not built |
 | Consolidated reports | ❌ | Not built |
 | Group forecasting | ❌ | Not built |
-| Non-financial consolidation | ❌ | Not built |
+| Non-financial consolidation | ⚠️ | non_financial_consolidation.py (basic) |
 
 ## Group Benchmarking
 
@@ -101,8 +101,8 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 |---|---|---|
 | Compare companies within group | ✅ | comparison.py |
 | Percentile ranking | ✅ | benchmarking.py |
-| Benchmark group segmentation | ❌ | Not built |
-| Privacy/anonymity | ❌ | Not built |
+| Benchmark group segmentation | ⚠️ | benchmarking.py (basic) |
+| Privacy/anonymity | ⚠️ | benchmarking.py (anonymize) |
 | Rank tool | ✅ | rank_entities |
 
 ## Insights Dashboard
@@ -129,7 +129,7 @@ Legend: ✅ Implemented | ⚠️ Partial | ❌ Not implemented
 | Fathom Feature | yoraito-reporting | Notes |
 |---|---|---|
 | KPI tracking | ✅ | KPI dashboard |
-| KPI glossary | ❌ | Not built |
+| KPI glossary | ⚠️ | glossary field in KPI, no UI |
 
 ## Integrations
 
