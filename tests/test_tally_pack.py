@@ -447,3 +447,33 @@ def test_uploading_a_chosen_sheet_over_http(team):
     assert r.status_code == 200 and r.json()["sheet"] == "Mapped TB" and r.json()["sheets"] == ["Mapped TB"]
     bad = c.post("/api/insights/tb/parse", files={"file": ("tb.xlsx", io.BytesIO(tally_workbook()), "application/octet-stream")}, data={"sheet": "Nope"})
     assert bad.status_code in (200, 422) and (bad.status_code == 422 or not bad.json().get("multi"))
+
+
+# -- two false alarms that a demo must never show -------------------------------------------------------------------
+
+def test_a_group_whose_last_ledger_is_zero_in_the_early_months_is_not_reported_as_out_of_step(monkeypatch):
+    tree = [(n, [(c, v) if isinstance(v, list) and v and isinstance(v[0], tuple) is False else (c, v) for c, v in body]) for n, body in TREE]
+    changed = []
+    for name, body in TREE:
+        if name == "Current Liabilities":
+            kids = []
+            for cname, cbody in body:
+                if cname == "Sundry Creditors":
+                    kids.append((cname, [(300, 1300), (200, 1000)]))             # April carries the 400 that the provision does not yet hold
+                elif cname == "Provisions":
+                    kids.append((cname, [("Provision for Bonus", [(0, 0), (0, 500)]), ("Deferred Tax Liability", [(150, 0), (150, 0)])]))   # zero in the first month
+                else:
+                    kids.append((cname, cbody))
+            changed.append((name, kids))
+        else:
+            changed.append((name, body))
+    monkeypatch.setattr("test_tally_pack.TREE", changed)
+    r = tally_tb.parse(tally_workbook(), "x.xlsx")
+    assert r["warnings"] == [] and all(p["balanced"] for p in r["periods"])
+
+
+def test_a_contra_account_on_the_credit_side_is_not_flagged_as_unusual():
+    one = tm.propose_one({"name": "Accumulated Depreciation", "code": "", "group": "Fixed Assets", "path": ["Fixed Assets"], "debit": D(0), "credit": D(600)})
+    assert one["section"] == "asset" and "flag" not in one
+    plain = tm.propose_one({"name": "Office Equipment", "code": "", "group": "Fixed Assets", "path": ["Fixed Assets"], "debit": D(0), "credit": D(5)})
+    assert plain.get("flag") == "sign"                                                   # an ordinary asset with a credit balance still is

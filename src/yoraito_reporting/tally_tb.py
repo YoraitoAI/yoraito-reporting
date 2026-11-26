@@ -196,6 +196,7 @@ def _hierarchy(rows: list[dict], n_periods: int) -> tuple[dict[int, int], dict[i
             need = max(1, -(-int(MATCH_SHARE * 100) * len(periods) // 100))
             acc_dr, acc_cr = [Decimal(0)] * n_periods, [Decimal(0)] * n_periods
             filled = [0] * n_periods                                                                   # how many of the rows so far have a balance, per month
+            mine = None
             for k in range(1, len(live) - pos):
                 j = live[pos + k]
                 acc_dr = [a + b for a, b in zip(acc_dr, rows[j]["dr"])]
@@ -206,9 +207,13 @@ def _hierarchy(rows: list[dict], n_periods: int) -> tuple[dict[int, int], dict[i
                 strong = any(filled[p] >= 3 for p in ok)                                                                  # three or more ledgers with a balance adding up exactly is not a coincidence
                 sibling = k == 1 and bool(re.match(r"\d{4,6}", rows[i]["name"])) and bool(re.match(r"\d{4,6}", rows[j]["name"]))      # two ledgers that both start with a GL code are neighbours, not parent and child
                 if (steady and not sibling) or strong:
-                    if best is None or k < best[0]:
-                        best = (k, i, live[pos + k], [(p, max(abs(acc_dr[p] - rows[i]["dr"][p]), abs(acc_cr[p] - rows[i]["cr"][p]))) for p in periods if p not in ok])
-                    break
+                    key = (len(ok), -k)                                    # hold in as many months as possible; of equals, take the shorter group
+                    if mine is None or key > mine[0]:
+                        mine = (key, k, live[pos + k], [(p, max(abs(acc_dr[p] - rows[i]["dr"][p]), abs(acc_cr[p] - rows[i]["cr"][p]))) for p in periods if p not in ok])
+                if not any(acc_dr[p] <= rows[i]["dr"][p] + TOLERANCE and acc_cr[p] <= rows[i]["cr"][p] + TOLERANCE for p in periods):
+                    break                                                  # balances never go down, so once the rows have overshot the group in every month no longer span can match
+            if mine is not None and (best is None or mine[1] < best[0]):
+                best = (mine[1], i, mine[2], mine[3])
         if best is None:
             return spans, off
         _, i, end, bad = best
