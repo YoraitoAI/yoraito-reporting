@@ -724,7 +724,7 @@ def _report_data(report_id: str) -> dict:
     except DatasetError:
         raise HTTPException(status_code=404, detail="There is no saved dataset for this report.") from None
     if rest and rest != "all":
-        picked, months = rest.split("+"), data.get("months") or []
+        picked, months = [m for m in rest.split("_") if m], data.get("months") or []      # the page joins the months with "_" ("+" is not allowed in an id)
         bad = [m for m in picked if m not in months]
         if bad:
             raise HTTPException(status_code=422, detail=f"unknown period month(s): {', '.join(bad)}")

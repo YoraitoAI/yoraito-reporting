@@ -162,8 +162,8 @@ def propose_one(account: dict, saved: dict[str, dict] | None = None) -> dict:
     ("Professional fees" landed in revenue and corrupted profit). A choice a person already made is never second-guessed."""
     r = _propose_core(account, saved)
     d, c = account.get("debit"), account.get("credit")
-    if r["method"] == "saved" or d is None or c is None or not r["section"] or r["section"] == "ignore":
-        return r
+    if r["method"] == "saved" or d is None or c is None or not r["section"] or r["section"] == "ignore" or CONTRA.search(account["name"]):
+        return r                                          # a contra account (accumulated depreciation) is meant to sit on the other side
     net = Decimal(str(d)) - Decimal(str(c))
     unusual = (r["section"] in ("income", "liability", "equity") and net > 0) or (r["section"] in ("expense", "asset") and net < 0)
     return {**r, "confidence": min(r["confidence"], 0.5), "flag": "sign"} if unusual else r

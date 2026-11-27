@@ -425,6 +425,20 @@ def test_a_review_of_a_flat_dataset_goes_stale_when_its_figures_change(team):
         assert admin.post(f"/api/insights/review/{rid}/status", json={}).json()["stale"] is True
 
 
+def test_a_review_of_several_months_loads_and_names_each_month(team):
+    """The id the page builds for a multi-month period ("Jun-26_Jul-26") must be read back as the months, not as one unknown month."""
+    admin = team["admin"]
+    data = demo(admin)
+    months = data["months"]
+    assert len(months) >= 2
+    saved = admin.post("/api/insights/datasets", json={"title": "Multi", "data": data}).json()
+    for rid in (f"{saved['id']}:{'_'.join(months[-2:])}", f"{saved['id']}:{'_'.join(months)}"):
+        r = admin.get(f"/api/insights/review/{rid}")
+        assert r.status_code == 200, (rid, r.text)
+        assert admin.post(f"/api/insights/review/{rid}/status", json={}).status_code == 200, rid
+    assert admin.post(f"/api/insights/review/{saved['id']}:Zzz-99_{months[-1]}/status", json={}).status_code == 422
+
+
 def test_a_coherent_monthly_series_gives_a_cash_flow_that_reconciles_exactly(client):
     """Two monthly trial balances written the way a real ledger would: July's profit is closed into reserves in August's file."""
     mapping = {"Cash at bank": ("asset", "Cash"), "Debtors": ("asset", "Receivables"), "Plant": ("asset", "Fixed assets"), "Creditors": ("liability", "Payables"), "Bank loan": ("liability", "Loans"),

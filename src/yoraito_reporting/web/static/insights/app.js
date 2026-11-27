@@ -87,7 +87,7 @@ const pct = v => v == null ? '—' : (Number(v) > 0 ? '+' : '') + Number(v).toFi
 const label = s => String(s || '').replace(/_/g, ' ');
 const pill = (s, text) => el('span', {class: 'pill ' + s}, text || label(s));
 const when = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString(undefined, {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'}); };
-const reportId = () => ((S.ws.active_id || 'report') + ':' + (S.period.join('+') || 'all')).replace(/[^\w.:\-]+/g, '-').slice(0, 120);
+const reportId = () => ((S.ws.active_id || 'report') + ':' + (S.period.join('_') || 'all')).replace(/[^\w.:\-]+/g, '-').slice(0, 120);
 const analysisInput = () => ({...S.data, period_months: S.period, months_elapsed: Math.max(1, S.period.length || (S.data.months || []).length || 1)});
 
 /* ============================== boot, login, session ============================== */
@@ -133,7 +133,7 @@ async function loadWorkspace() {
 }
 
 let analyzeSeq = 0;
-async function analyze() {
+async function analyze(retry = true) {
   const mine = ++analyzeSeq;                                                             // a slower, older answer must never replace a newer one
   S.error = null;
   const view = $('view'); if (view) view.replaceChildren(loadingBox('Analysing…'));
@@ -141,7 +141,13 @@ async function analyze() {
   try {
     res = await api('/api/insights/analyze', {method: 'POST', body: analysisInput()});
     review = await api(`/api/insights/review/${encodeURIComponent(reportId())}/status`, {method: 'POST', body: {}});
-  } catch (e) { if (!S.user) return; error = e.message; }
+  } catch (e) {
+    if (!S.user) return;
+    if (retry && /unknown period month/.test(e.message) && (S.data.months || []).length) {                  // the saved period is not in this dataset (it was rebuilt, or the server restarted): use the latest month
+      S.period = S.data.months.slice(-1); store.set('period:' + S.ws.active_id, JSON.stringify(S.period)); return analyze(false);
+    }
+    error = e.message;
+  }
   if (mine !== analyzeSeq) return;
   if (error) { S.error = error; S.res = null; } else { S.res = res; S.review = review; }
   renderTopbar(); renderNav(); route();
@@ -187,7 +193,7 @@ function renderNav() {
     id === 'users' ? el('div', {class: 'sep'}) : null,
     el('a', {href: '#/' + id, 'aria-current': cur === id ? 'page' : null, title: text}, icon(paths), el('span', {class: 'label'}, text),
       id === 'checks' && issues ? el('span', {class: 'badge label', style: checks.critical ? '' : 'background:#d99a00'}, issues) : null)]).filter(Boolean));
-  const ds = $('ds'); if (ds) ds.replaceChildren(el('b', {}, S.ws.title), el('span', {}, S.ws.demo ? 'Sample data' : (S.data.months || []).join(', ') || 'Saved dataset'));
+  const ds = $('ds'); if (ds) ds.replaceChildren(el('b', {}, S.ws.title), S.ws.demo ? el('span', {}, 'Sample data') : null);
 }
 
 function renderTopbar() {
@@ -204,7 +210,8 @@ function renderTopbar() {
     Object.keys(UNITS).map(u => el('option', {value: u, selected: u === S.unit}, u))));
   const name = parseHash().name, general = ['data', 'users', 'account'].includes(name);       // period and units do not apply to these pages
   bar.replaceChildren(...[el('div', {}, el('h1', {}, TITLES[name] || 'Overview'), el('div', {class: 'sub'}, S.ws.title + (S.res && !general ? ' · ' + (S.res.period_months.join(', ') || 'all periods') : ''))),
-    el('span', {class: 'grow'}), general ? null : menu, general ? null : unit].filter(Boolean));
+    el('span', {class: 'grow'}), general ? null : menu, general ? null : unit,
+    hasMonths && !S.ws.demo ? el('button', {class: 'btn small no-print', title: 'Complete MIS: Summary P&L, Summary BS with a check row, cash flow, metrics and adjustments for every month, with live formulas', onclick: ev => downloadPack(ev.currentTarget)}, '⬇ Download MIS') : null].filter(Boolean));
 }
 
 function parseHash() {
@@ -518,8 +525,13 @@ function viewBS() {
 function viewCF() {
   const bs = S.res.balance_sheet, c = S.res.cash_flow;
   if (!bs) return notFromTB('cash flow statement');
-  if (!c) return el('div', {class: 'card'}, stateBox('A cash flow statement needs a previous month', `Cash flow is the change between two balance sheets. ${bs.period} is the earliest month with a trial balance, so there is nothing to compare it with. Add the next month's trial balance on the Data page.`),
-    el('p', {style: 'text-align:center'}, el('a', {class: 'btn', href: '#/data'}, 'Go to Data')));
+  if (!c) {
+    const months = S.data.months || [], later = months.length > 1 && bs.period === months[0] ? months[months.length - 1] : null;      // the file has later months: the first one just has nothing before it
+    if (later) return el('div', {class: 'card'}, stateBox('Cash flow starts from the second month', `Cash flow is the change between two balance sheets. ${bs.period} is the first month in this file, so there is nothing before it to compare with. Choose ${months[1]} or any later month in the Period menu.`),
+      el('p', {style: 'text-align:center'}, el('button', {class: 'btn', onclick: () => { S.period = [later]; store.set('period:' + S.ws.active_id, JSON.stringify(S.period)); analyze(); }}, 'Show ' + later)));
+    return el('div', {class: 'card'}, stateBox('A cash flow statement needs a previous month', `Cash flow is the change between two balance sheets. ${bs.period} is the earliest month with a trial balance, so there is nothing to compare it with. Add the next month's trial balance on the Data page.`),
+      el('p', {style: 'text-align:center'}, el('a', {class: 'btn', href: '#/data'}, 'Go to Data')));
+  }
   const un = Number(c.unexplained), ok = Math.abs(un) <= 0.5, sec = k => c.rows.filter(r => r.section === k);
   const steps = [{label: 'Opening cash', value: c.opening_cash, kind: 'total'}, {label: 'Operating', value: c.operating}, {label: 'Investing', value: c.investing}, {label: 'Financing', value: c.financing},
     ...(ok ? [] : [{label: 'Unexplained', value: un}]), {label: 'Closing cash', value: c.closing_cash, kind: 'total'}];
@@ -734,7 +746,7 @@ function viewReports() {
   drawTiles();
   host.append(...[
     el('div', {class: 'card'}, el('div', {class: 'row'}, el('div', {class: 'grow'}, el('h2', {style: 'font-size:1.15rem'}, S.ws.title), el('p', {class: 'sub', style: 'margin:0'}, `${r.period_months.join(', ') || 'all periods'} · ${S.review.status === 'approved' ? 'approved by ' + S.review.approved_by : 'not yet approved'}`)),
-        pill(S.review.status), el('div', {class: 'row no-print'}, el('button', {class: 'btn', onclick: ev => downloadMis(ev.currentTarget)}, '⬇ Workbook (.xlsx)'), (S.data.months || []).length ? el('button', {class: 'btn', title: 'Summary P&L, Summary BS with a check row, cash flow, metrics, budget and adjustments, month by month, with live formulas', onclick: ev => downloadPack(ev.currentTarget)}, '⬇ MIS pack (.xlsx)') : null, el('button', {class: 'btn sec', onclick: () => window.print()}, 'Print / PDF')))),
+        pill(S.review.status), el('div', {class: 'row no-print'}, (S.data.months || []).length ? el('button', {class: 'btn', title: 'Summary P&L, Summary BS with a check row, cash flow, metrics, budget and adjustments, every month, with live formulas', onclick: ev => downloadPack(ev.currentTarget)}, '⬇ Complete MIS (.xlsx)') : null, el('button', {class: 'btn sec', title: 'Only the period chosen at the top: budget vs actual, what explains the variance, checks and commentary', onclick: ev => downloadMis(ev.currentTarget)}, '⬇ Budget variance (.xlsx)'), el('button', {class: 'btn sec', onclick: () => window.print()}, 'Print / PDF')))),
     el('div', {class: 'kpis'}, kpi('Income', fmt(b.income.actual), `budget ${fmt(b.income.budget)} · ${pct(b.income.variance_pct)}`, b.income.status), kpi('Expenses', fmt(b.expenses.actual), `budget ${fmt(b.expenses.budget)} · ${pct(b.expenses.variance_pct)}`, b.expenses.status),
       kpi('Net profit', fmt(b.net.actual), `budget ${fmt(b.net.budget)} · ${pct(b.net.variance_pct)}`, b.net.status), kpi('Net margin', margin == null ? '—' : margin.toFixed(1) + '%', 'net profit as a share of income', margin == null ? '' : margin >= 10 ? 'ok' : margin >= 0 ? 'warn' : 'bad')),
     el('div', {class: 'grid2'}, chartCard(trend.length > 1 ? 'Income, expenses and profit by month' : 'Income, expenses and net profit', trend.length > 1 ? 'Actual by month; the line is net profit.' : 'Actual against budget for the period.', ...monthly),
