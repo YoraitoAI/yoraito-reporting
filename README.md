@@ -110,4 +110,4 @@ Python (FastAPI) daemon + React/@yoraito/ui web dashboard, DuckDB over Parquet (
 
 ## License
 
-MIT. See LICENSE.
+AGPL-3.0-only. See LICENSE.

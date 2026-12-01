@@ -22,7 +22,7 @@ Follows the same vertical-slice pattern as yoraito-expenses.
 - **PPTX export:** python-pptx (MIT)
 - **Testing:** pytest
 - **Packaging:** hatchling, yoraito-core as editable dependency
-- **License:** MIT
+- **License:** AGPL-3.0-only
 
 ## Dependency on yoraito-core
 
@@ -31,7 +31,7 @@ Follows the same vertical-slice pattern as yoraito-expenses.
 name = "yoraito-reporting"
 version = "0.1.0.dev0"
 description = "Open-source financial reporting and analytics. KPI dashboards, trend analysis, board packs, MIS generation."
-license = "MIT"
+license = "AGPL-3.0-only"
 requires-python = ">=3.11"
 dependencies = [
     "yoraito-core",
@@ -509,7 +509,7 @@ from yoraito_core.consolidation.reports import profit_and_loss_cells, balance_sh
 **Files to create:**
 - `README.md` — product README with features, setup, usage
 - `docs/` — user guide, API docs
-- `LICENSE` — MIT
+- `LICENSE` — AGPL-3.0-only
 - `.gitignore`
 
 **Acceptance criteria:**
@@ -557,7 +557,7 @@ from yoraito_core.consolidation.reports import profit_and_loss_cells, balance_sh
 9. **Reuse core** — don't rebuild what core provides
 10. **Study reedai** — adapt patterns, don't fork
 
-## Open-source dependencies (all MIT/Apache/BSD — no license issues)
+## Open-source dependencies (all permissive — no licence issues)
 
 | Dependency | License | Purpose |
 |-----------|---------|---------|
