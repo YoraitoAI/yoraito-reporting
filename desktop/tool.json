@@ -2,8 +2,12 @@
   "name": "Yoraito Reporting",
   "id": "reporting",
   "appId": "ai.yoraito.reporting",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.2",
   "description": "Local financial reporting: KPIs, board packs, MIS workbooks and a review trail.",
+  "mcp": {
+    "name": "yoraito-reporting-mcp",
+    "module": "yoraito_reporting.mcp_server"
+  },
   "port": 0,
   "healthPath": "/api/health",
   "externalLinks": [],

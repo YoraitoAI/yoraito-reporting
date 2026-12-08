@@ -108,6 +108,16 @@ cd e2e && npx playwright test  # Playwright smoke tests
 
 Python (FastAPI) daemon, the local `/insights` web app, a legacy React dashboard, DuckDB over Parquet (via yoraito-core), Decimal money, hash-chained event log, MCP server. See `docs/user_guide.md` for the user guide.
 
+## MCP server in the desktop install
+
+The Windows installer also ships `yoraito-reporting-mcp.exe` at
+`%LOCALAPPDATA%\Programs\Yoraito Reporting\resources\mcp\yoraito-reporting-mcp.exe`. The release page carries the same
+binary and its SHA-256. Add it as a local stdio MCP server.
+
+It reads and writes the same `~/.yoraito/reporting` data as the app. The Claude suite serves the
+same tools through `yoraito-mcp`; this standalone binary is for YoraitoWork, Cursor and other
+MCP clients.
+
 ## License
 
 AGPL-3.0-only. See LICENSE.
