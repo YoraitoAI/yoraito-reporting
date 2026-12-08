@@ -369,7 +369,7 @@ async function start() {
   startBackend(backendPort);
   await waitForBackend(backendPort);
   log("backend healthy");
-  await mainWindow.loadURL(`http://${HOST}:${backendPort}/`);
+  await mainWindow.loadURL(`http://${HOST}:${backendPort}/insights`);
 }
 
 app.on("before-quit", (event) => {
