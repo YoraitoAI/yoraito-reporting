@@ -16,4 +16,4 @@ frontend/dist/
 desktop/node_modules/
 desktop/stage/
 release/
-dist/
+/dist/
