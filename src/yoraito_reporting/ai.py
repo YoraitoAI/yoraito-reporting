@@ -73,7 +73,9 @@ def llm_from_opencode() -> LLM | None:
 
 
 def default_llm() -> LLM | None:
-    """Try env first, then OpenCode Go."""
+    """Try env first, then OpenCode Go. ``YORAITO_AI_PROVIDER=none`` turns AI off."""
+    if os.environ.get("YORAITO_AI_PROVIDER", "").strip().lower() == "none":
+        return None
     llm = llm_from_env()
     if llm is not None:
         return llm

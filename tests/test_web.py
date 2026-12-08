@@ -71,19 +71,36 @@ def test_gen_board_pack():
     assert r.content.startswith(b"%PDF")
 
 
-def test_ai_commentary():
+class _FakeLLM:
+    def __init__(self, text):
+        self.text = text
+
+    def get_llm_call(self):
+        return lambda prompt: self.text
+
+
+def test_ai_commentary(monkeypatch):
+    import yoraito_reporting.ai as ai
+    monkeypatch.setattr(ai, "default_llm", lambda: _FakeLLM("Revenue grew 20%."))
     r = client.post("/api/ai/commentary", json={"data": {"revenue": 50000, "net_income": 25000}})
     assert r.status_code == 200
     assert "commentary" in r.json()
 
 
-def test_ai_query():
+def test_ai_query(monkeypatch):
     import io
+    import yoraito_reporting.ai as ai
+    monkeypatch.setattr(ai, "default_llm", lambda: _FakeLLM("SELECT COUNT(*) AS n FROM trial_balance"))
     content = b'[{"tenant_id":"default","source_system":"t","account_name":"Cash","debit":5,"credit":0,"currency":"USD","as_of":"2026-01-01"}]'
     client.post("/api/ingest?dataset=trial_balance", files={"file": ("d.json", io.BytesIO(content), "application/json")})
     r = client.post("/api/ai/query", json={"question": "how many trial balance rows?", "tenant_id": "default"})
     assert r.status_code == 200
     assert "rows" in r.json()
+
+
+def test_ai_off_without_a_model():
+    r = client.post("/api/ai/commentary", json={"data": {"revenue": 1}})
+    assert r.status_code == 503
 
 
 def test_statements_endpoint():

@@ -1,12 +1,12 @@
 [project]
 name = "yoraito-reporting"
-version = "0.1.0.dev0"
+version = "0.1.0a1"
 description = "Open-source financial reporting and analytics. KPI dashboards, trend analysis, board packs, MIS generation."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
 dependencies = [
-    "yoraito-core[excel]",
+    "yoraito-core[excel] @ git+https://github.com/YoraitoAI/yoraito-core@af6f778ce13d6533f6cb79742287322d3e73f915",
     "fastapi>=0.115",
     "uvicorn>=0.30",
     "python-multipart>=0.0.9",
@@ -20,14 +20,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.27"]
+dev = ["pytest>=8", "httpx>=0.27", "pyinstaller>=6", "packaging>=24"]
 
 [project.scripts]
 yoraito-reporting = "yoraito_reporting.cli:main"
 yoraito-reporting-mcp = "yoraito_reporting.mcp_server:main"
 
-[tool.uv.sources]
-yoraito-core = { path = "../yoraito-core", editable = true }
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [build-system]
 requires = ["hatchling>=1.24"]

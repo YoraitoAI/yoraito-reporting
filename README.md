@@ -1,6 +1,8 @@
 # yoraito-reporting
 
-Open-source financial reporting and analytics — an alternative to Fathom, Syft, and Spotlight Reporting. KPI dashboards, trend analysis, variance, MIS workbooks, board packs, and data lineage. Local-first: financial data stays on your machine. No per-entity fees.
+Open-source financial reporting and analytics, an alternative to Fathom, Syft and Spotlight Reporting. KPI dashboards, trend analysis, variance, MIS workbooks, board packs and data lineage. Local-first: financial data stays on your machine. No per-entity fees.
+
+**Status: alpha.** The `/insights` app and the CLI work from a trial balance. Check every output against your accounting system before relying on it. The legacy React dashboard at `/` is older than `/insights`; new work should use `/insights`.
 
 ## Features
 
@@ -12,13 +14,13 @@ Open-source financial reporting and analytics — an alternative to Fathom, Syft
 - **Data lineage** — drill-down from KPI to source transaction, persisted to Parquet.
 - **AI integration** — AI proposes (commentary, SQL, anomaly narrative); code executes. No AI-generated numbers.
 - **MCP server** — exposes reporting tools to AI agents.
-- **Web UI** — React + @yoraito/ui dashboard with drill-down.
+- **Web app** — the local `/insights` app (sign-in, budget vs actual, MIS pack, review trail), plus a legacy React dashboard at `/`.
 - **CLI** — serve, verify, ingest, query, kpi, report.
 
 ## Quick start
 
 ```bash
-# install (yoraito-core must be a sibling checkout)
+# install; yoraito-core is fetched from its public commit
 uv sync --extra dev
 
 # run daemon
@@ -28,8 +30,7 @@ uv run yoraito-reporting serve
 
 ## Budget analysis, checks and sign-off
 
-A full app at **http://127.0.0.1:17922/insights** (after `yoraito-reporting serve`): sign in, land on an Overview, and move between
-views from a sidebar. Added from a comparison with the reedai close platform (see [docs/REEDAI_GAP_ANALYSIS.md](docs/REEDAI_GAP_ANALYSIS.md)).
+A full app at **http://127.0.0.1:17922/insights** (after `yoraito-reporting serve`): sign in, land on an Overview, and move between views from a sidebar. Added from a comparison with the reedai close platform.
 All figures are computed by code (`Decimal`), never by an AI.
 
 **Signing in.** Start the server with an admin password, then sign in as `admin`:
@@ -100,13 +101,13 @@ docker-compose up --build
 ## Tests
 
 ```bash
-uv run pytest -q            # 125+ unit/integration tests
+uv run pytest -q            # 600+ unit/integration tests
 cd e2e && npx playwright test  # Playwright smoke tests
 ```
 
 ## Architecture
 
-Python (FastAPI) daemon + React/@yoraito/ui web dashboard, DuckDB over Parquet (via yoraito-core), Decimal money, hash-chained event log, MCP server. See `docs/prds/` for the full PRD and vertical-slice plan.
+Python (FastAPI) daemon, the local `/insights` web app, a legacy React dashboard, DuckDB over Parquet (via yoraito-core), Decimal money, hash-chained event log, MCP server. See `docs/user_guide.md` for the user guide.
 
 ## License
 
