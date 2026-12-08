@@ -129,7 +129,8 @@ def register(target, context) -> None:
 
 
 def main():
-    server.run("stdio")
+    from yoraito_core.mcp import serve_stdio
+    serve_stdio(server)
 
 
 if __name__ == "__main__":

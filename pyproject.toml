@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
 dependencies = [
-    "yoraito-core[excel] @ git+https://github.com/YoraitoAI/yoraito-core@af6f778ce13d6533f6cb79742287322d3e73f915",
+    "yoraito-core[excel] @ git+https://github.com/YoraitoAI/yoraito-core@b881d59f3468811b009293451499c6c9d2224961",
     "fastapi>=0.115",
     "uvicorn>=0.30",
     "python-multipart>=0.0.9",
