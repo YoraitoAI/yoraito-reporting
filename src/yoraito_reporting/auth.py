@@ -14,8 +14,8 @@ viewer     view only
 =========  ===========================================================================
 
 Accounts live in ``users.json`` in the data folder. ``YORAITO_ADMIN_PASSWORD`` (and optionally ``YORAITO_ADMIN_USER``, default
-``admin``) creates or updates the admin account at start-up. With no account at all nobody can sign in: there is deliberately no
-"first visitor creates the admin" screen, because that would let whoever reaches the page first take over financial data.
+``admin``) creates or updates the admin account at start-up. With no account, the local app offers a first-account setup on
+``/insights`` only from this computer and only while no account exists; a remote visitor cannot claim the admin account.
 
 Sessions are kept in memory: restarting the server signs everyone out.
 """
