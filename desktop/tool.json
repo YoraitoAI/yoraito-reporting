@@ -1,6 +1,6 @@
 {
   "name": "Yoraito Reporting",
-  "id": "yoraito-reporting",
+  "id": "reporting",
   "appId": "ai.yoraito.reporting",
   "version": "0.1.0",
   "description": "Local financial reporting: KPIs, board packs, MIS workbooks and a review trail.",
@@ -12,16 +12,48 @@
     "app": "yoraito_reporting.web.app:app",
     "factory": false,
     "blockedRoutes": [],
-    "scrubEnv": ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "YORAITO_AI_KEY", "OPENCODE_GO_API_KEY"],
-    "env": {"YORAITO_AI_PROVIDER": "none"},
+    "scrubEnv": [
+      "OPENAI_API_KEY",
+      "ANTHROPIC_API_KEY",
+      "YORAITO_AI_KEY",
+      "OPENCODE_GO_API_KEY"
+    ],
+    "env": {
+      "YORAITO_AI_PROVIDER": "none"
+    },
     "legacyDataDirs": []
   },
   "build": {
-    "pythonPaths": ["src"],
-    "addData": [["src/yoraito_reporting/web/static", "yoraito_reporting/web/static"]],
-    "hiddenImports": ["yoraito_reporting.web.app"],
-    "collectSubmodules": ["uvicorn", "yoraito_reporting"],
-    "frontend": {"dir": "frontend", "commands": [["npm", "ci"], ["npm", "run", "build"]]},
+    "pythonPaths": [
+      "src"
+    ],
+    "addData": [
+      [
+        "src/yoraito_reporting/web/static",
+        "yoraito_reporting/web/static"
+      ]
+    ],
+    "hiddenImports": [
+      "yoraito_reporting.web.app"
+    ],
+    "collectSubmodules": [
+      "uvicorn",
+      "yoraito_reporting"
+    ],
+    "frontend": {
+      "dir": "frontend",
+      "commands": [
+        [
+          "npm",
+          "ci"
+        ],
+        [
+          "npm",
+          "run",
+          "build"
+        ]
+      ]
+    },
     "noticesPackage": "yoraito-reporting"
   }
 }
