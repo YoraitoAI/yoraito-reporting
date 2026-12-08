@@ -100,18 +100,25 @@ async function boot() {
 
 function renderLogin(notice) {
   const configured = S.me ? S.me.configured : true;
-  const u = el('input', {type: 'text', autocomplete: 'username', required: true, autofocus: true, disabled: !configured});
-  const p = el('input', {type: 'password', autocomplete: 'current-password', required: true, disabled: !configured});
+  const setup = !configured;
+  const u = el('input', {type: 'text', autocomplete: 'username', required: true, autofocus: true, value: setup ? 'admin' : ''});
+  const p = el('input', {type: 'password', autocomplete: setup ? 'new-password' : 'current-password', required: true});
+  const confirm = setup ? el('input', {type: 'password', autocomplete: 'new-password', required: true}) : null;
   const err = el('div', {class: 'banner err', hidden: true});
-  const go = el('button', {class: 'btn', type: 'submit', disabled: !configured, style: 'justify-content:center;padding:11px'}, 'Sign in');
+  const go = el('button', {class: 'btn', type: 'submit', style: 'justify-content:center;padding:11px'}, setup ? 'Create the admin account' : 'Sign in');
   const form = el('form', {onsubmit: async ev => {
-    ev.preventDefault(); err.hidden = true; go.disabled = true; go.textContent = 'Signing in…';
-    try { S.me = await api('/api/auth/login', {method: 'POST', body: {username: u.value, password: p.value}, quiet: true}); S.user = S.me.user; await loadWorkspace(); }
-    catch (e) { err.textContent = e.message; err.hidden = false; go.disabled = false; go.textContent = 'Sign in'; p.value = ''; p.focus(); }
-  }}, el('h1', {}, 'Sign in'),
+    ev.preventDefault(); err.hidden = true;
+    if (setup && p.value !== confirm.value) { err.textContent = 'The two passwords do not match.'; err.hidden = false; return; }
+    go.disabled = true; go.textContent = setup ? 'Creating…' : 'Signing in…';
+    try {
+      S.me = await api(setup ? '/api/auth/setup' : '/api/auth/login', {method: 'POST', body: {username: u.value, password: p.value}, quiet: true});
+      S.user = S.me.user; await loadWorkspace();
+    } catch (e) { err.textContent = e.message; err.hidden = false; go.disabled = false; go.textContent = setup ? 'Create the admin account' : 'Sign in'; p.value = ''; if (confirm) confirm.value = ''; p.focus(); }
+  }}, el('h1', {}, setup ? 'Set up this computer' : 'Sign in'),
     notice ? el('div', {class: 'banner info'}, notice) : null,
-    configured ? null : el('div', {class: 'banner warn'}, el('b', {}, 'No account is set up yet. '), 'Start the server with the YORAITO_ADMIN_PASSWORD environment variable set, or run: python -m yoraito_reporting.auth create-user NAME --role admin'),
-    el('label', {class: 'f'}, 'Username', u), el('label', {class: 'f'}, 'Password', p), err, go);
+    setup ? el('div', {class: 'banner info'}, 'This is the first account for this copy. It is created only on this computer, and only because no account exists yet.') : null,
+    el('label', {class: 'f'}, 'Username', u), el('label', {class: 'f'}, setup ? 'Password (at least 8 characters)' : 'Password', p),
+    confirm ? el('label', {class: 'f'}, 'Repeat the password', confirm) : null, err, go);
   $('root').replaceChildren(el('div', {class: 'login'}, el('div', {class: 'box'}, el('div', {class: 'brand'}, 'yoraito', el('span', {}, '·reporting')),
     el('div', {class: 'tag'}, 'Budget analysis, reliability checks and sign-off'), form, el('div', {class: 'foot'}, 'Your data stays on this computer.'))));
 }

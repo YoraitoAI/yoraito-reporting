@@ -189,6 +189,31 @@ def api_me(request: Request):
         raise HTTPException(status_code=503, detail=str(exc)) from None
 
 
+@router.post("/api/auth/setup")
+def api_setup(request: Request, body: dict):
+    """Create the first admin account. Only from this computer, and only while no account exists.
+
+    The login page deliberately has no "first visitor becomes admin" rule for a shared or exposed server. The desktop
+    app and a normal local install are different: there is exactly one person at the keyboard and no other way to create
+    the first account. The route is still refused once any account exists.
+    """
+    _check_origin(request)
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(status_code=403, detail="The first account can only be created from this computer.")
+    a = _auth()
+    try:
+        if a.users.configured():
+            raise HTTPException(status_code=409, detail="An account already exists. Sign in instead.")
+        user = a.users.create(str(body.get("username", "admin")).strip() or "admin",
+                              str(body.get("password", "")), "admin")
+    except auth.AuthError as exc:
+        raise _bad(exc, 422) from None
+    resp = _json(_me(user, True))
+    _set_session(resp, request, a.sessions.create(user["username"]))
+    return resp
+
+
 @router.post("/api/auth/login")
 def api_login(request: Request, body: dict):
     _check_origin(request)

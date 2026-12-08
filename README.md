@@ -33,14 +33,13 @@ uv run yoraito-reporting serve
 A full app at **http://127.0.0.1:17922/insights** (after `yoraito-reporting serve`): sign in, land on an Overview, and move between views from a sidebar. Added from a comparison with the reedai close platform.
 All figures are computed by code (`Decimal`), never by an AI.
 
-**Signing in.** Start the server with an admin password, then sign in as `admin`:
+**Signing in.** The first time `/insights` opens it asks you to create the admin account for this computer. That first-account setup is available only from `127.0.0.1`, and only while no account exists; once an account exists the setup route is closed. You can also pre-create the admin before starting the server:
 
 ```bash
 YORAITO_ADMIN_PASSWORD='choose-a-long-password' uv run yoraito-reporting serve      # optional: YORAITO_ADMIN_USER (default admin)
 python -m yoraito_reporting.auth create-user asha --role preparer                   # more accounts (or use the Users page)
 ```
 
-With no account configured nobody can sign in (there is deliberately no "first visitor becomes admin" screen).
 Roles: **admin** (everything, manages users) · **approver** (comments; approves, rejects, reopens) · **preparer** (edits data, comments, submits for review) · **viewer** (read only).
 Passwords are salted PBKDF2 hashes; the cookie holds only a random token, so a role change or disabled account takes effect immediately;
 five failed sign-ins lock that user and client out for five minutes; state-changing requests from another site are refused.
