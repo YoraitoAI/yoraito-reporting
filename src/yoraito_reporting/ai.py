@@ -7,25 +7,92 @@ numbers ever reach the output.
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import urllib.request
 from decimal import Decimal
 from typing import Any, Callable
 
 from yoraito_core.llm import LLM, ProviderConfig
+from . import ai_config
 from .query import run_sql
 from .money import percentage_change
 
+OLLAMA_URL = "http://localhost:11434"
+
+
+def _is_local(base_url: str) -> bool:
+    return ai_config.is_local_url(base_url) or "localhost" in base_url.lower() or "127.0.0.1" in base_url
+
+
+def _local_models(base_url: str) -> list[str]:
+    root = base_url.rstrip("/")
+    ollama_root = root[:-3] if root.endswith("/v1") else root
+    for url in (f"{ollama_root}/api/tags", f"{root}/models"):
+        try:
+            with urllib.request.urlopen(url, timeout=2) as resp:
+                data = json.loads(resp.read())
+            if "models" in data:
+                return [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+            if "data" in data:
+                return [m.get("id", "") for m in data.get("data", []) if m.get("id")]
+        except Exception:
+            continue
+    return []
+
+
+def _resolve_config() -> dict | None:
+    env = ai_config.effective_env()
+    provider = env["provider"]
+    if provider in ("off", "none"):
+        return None
+    api_key = env["api_key"]
+    base_url = env["base_url"]
+    model = env["model"]
+    if provider == "auto":
+        if api_key.startswith("sk-ant-"):
+            provider = "anthropic"
+        elif base_url and _is_local(base_url):
+            provider = "ollama"
+        elif api_key:
+            provider = "openai"
+        elif base_url:
+            provider = "openai"
+        else:
+            if _local_models(OLLAMA_URL):
+                provider = "ollama"
+            else:
+                return None
+    if provider == "anthropic":
+        return {"provider": "anthropic", "model": model or "claude-sonnet-5-5",
+                "base_url": "https://api.anthropic.com", "api_key": api_key, "local": False}
+    if provider == "ollama":
+        base_url = base_url or f"{OLLAMA_URL}/v1"
+        model = model or (_local_models(base_url) or ["llama3.2"])[0]
+        return {"provider": "ollama", "model": model, "base_url": base_url, "api_key": api_key or "ollama", "local": True}
+    if provider == "openai":
+        local = _is_local(base_url or "")
+        base_url = base_url or "https://api.openai.com/v1"
+        model = model or ((_local_models(base_url) or ["gpt-4o-mini"])[0] if local else "gpt-4o-mini")
+        return {"provider": "openai", "model": model, "base_url": base_url, "api_key": api_key, "local": local}
+    return None
+
+
+def describe_model() -> dict:
+    cfg = _resolve_config()
+    if cfg is None:
+        return {"configured": False}
+    return {"configured": True, "provider": cfg["provider"], "model": cfg["model"], "local": cfg["local"]}
+
 
 def llm_from_env(prefix: str = "YORAITO") -> LLM | None:
-    """Build a core LLM from environment variables, or None if no model configured."""
-    try:
-        llm = LLM.from_env(prefix=prefix)
-    except Exception:
+    """Build a core LLM from saved AI settings or YORAITO_AI_* environment variables; None when AI is off."""
+    cfg = _resolve_config()
+    if cfg is None:
         return None
-    if not llm.config.model:
-        return None
-    return llm
+    return LLM(ProviderConfig(name=cfg["provider"], model=cfg["model"], base_url=cfg["base_url"],
+                              api_key=cfg["api_key"] or None))
 
 
 def _opencode_transport(method: str, url: str, headers: dict, body: dict | None, timeout: float) -> tuple[int, dict]:
@@ -73,8 +140,9 @@ def llm_from_opencode() -> LLM | None:
 
 
 def default_llm() -> LLM | None:
-    """Try env first, then OpenCode Go. ``YORAITO_AI_PROVIDER=none`` turns AI off."""
-    if os.environ.get("YORAITO_AI_PROVIDER", "").strip().lower() == "none":
+    """Use the saved AI settings / YORAITO_AI_* configuration; fall back to OpenCode Go only when AI was not turned off."""
+    env = ai_config.effective_env()
+    if env["provider"] in ("off", "none"):
         return None
     llm = llm_from_env()
     if llm is not None:

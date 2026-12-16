@@ -12,7 +12,7 @@ Open-source financial reporting and analytics, an alternative to Fathom, Syft an
 - **MIS workbook builder** — multi-sheet Excel (Income, Expenses, Balance Sheet, Cash Flow, Ratios) with config-driven head mapping.
 - **Board packs** — PDF and PowerPoint with embedded charts and AI commentary.
 - **Data lineage** — drill-down from KPI to source transaction, persisted to Parquet.
-- **AI integration** — AI proposes (commentary, SQL, anomaly narrative); code executes. No AI-generated numbers.
+- **AI integration** — AI proposes (commentary, SQL, anomaly narrative); code executes. No AI-generated numbers. Configure a provider in **AI settings** in the app; AI is off by default.
 - **MCP server** — exposes reporting tools to AI agents.
 - **Web app** — the local `/insights` app (sign-in, budget vs actual, MIS pack, review trail), plus a legacy React dashboard at `/`.
 - **CLI** — serve, verify, ingest, query, kpi, report.

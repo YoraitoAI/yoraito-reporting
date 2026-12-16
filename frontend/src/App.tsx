@@ -13,6 +13,9 @@ export default function App() {
   const [aiText, setAiText] = useState('');
   const [aiQuestion, setAiQuestion] = useState('');
   const [aiAnswer, setAiAnswer] = useState('');
+  const [aiStatus, setAiStatus] = useState<any>(null);
+  const [aiSaveMsg, setAiSaveMsg] = useState('');
+  const [aiForm, setAiForm] = useState({ provider: 'auto', model: '', base_url: '', api_key: '' });
   const [tab, setTab] = useState('dashboard');
   const [reportData, setReportData] = useState<any>(null);
   const [contentLib, setContentLib] = useState<any[]>([]);
@@ -33,6 +36,10 @@ export default function App() {
     fetch('/api/kpis').then(r => r.json()).then(setKpis).catch(() => {});
     fetch('/api/content_library').then(r => r.json()).then(setContentLib).catch(() => {});
     fetch('/api/reports/list').then(r => r.json()).then(setSavedReports).catch(() => {});
+    fetch('/api/ai/settings').then(r => r.json()).then((s) => {
+      setAiStatus(s);
+      setAiForm({ provider: s.provider || 'auto', model: s.model || '', base_url: s.base_url || '', api_key: '' });
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -92,6 +99,15 @@ export default function App() {
     const r = await fetch('/api/ai/query', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: aiQuestion, tenant_id: 'default' }) });
     const d = await r.json();
     setAiAnswer(JSON.stringify(d, null, 2));
+  };
+
+  const saveAiSettings = async () => {
+    const r = await fetch('/api/ai/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(aiForm) });
+    const d = await r.json();
+    if (!r.ok) { setAiSaveMsg(d.detail || 'Could not save AI settings'); return; }
+    setAiStatus(d);
+    setAiForm({ provider: d.provider || 'auto', model: d.model || '', base_url: d.base_url || '', api_key: '' });
+    setAiSaveMsg(d.configured ? `AI is on (${d.active_provider || d.provider}${d.model ? ' - ' + d.model : ''}).` : 'AI is off.');
   };
 
   const loadReport = async (kind: string) => {
@@ -306,6 +322,48 @@ export default function App() {
       {tab === 'ai' && (
         <>
           <h1 style={{ fontSize: 20, marginBottom: 12 }}>AI Assistant</h1>
+          <section style={{ marginBottom: 18, padding: 14, border: '1px solid #334', borderRadius: 8 }}>
+            <h2 style={{ fontSize: 16, marginBottom: 6 }}>AI settings</h2>
+            <p style={{ fontSize: 12, marginBottom: 10 }}>
+              Choose one model provider for AI commentary and queries. Settings are saved only on this computer; the API key is never shown again.
+              With Ollama, nothing leaves this computer.
+            </p>
+            <div style={{ display: 'grid', gap: 8, maxWidth: 520 }}>
+              <label>Provider
+                <select value={aiForm.provider} onChange={e => setAiForm({ ...aiForm, provider: e.target.value })} style={{ width: '100%', padding: '6px 8px' }}>
+                  <option value="auto">Auto (local Ollama if installed)</option>
+                  <option value="ollama">Ollama (local model)</option>
+                  <option value="openai">OpenAI / OpenAI-compatible</option>
+                  <option value="anthropic">Anthropic (Claude)</option>
+                  <option value="off">Off</option>
+                </select>
+              </label>
+              {aiForm.provider !== 'off' && aiForm.provider !== 'anthropic' && (
+                <label>Base URL (OpenAI-compatible / Ollama)
+                  <input value={aiForm.base_url} onChange={e => setAiForm({ ...aiForm, base_url: e.target.value })}
+                    placeholder={aiForm.provider === 'ollama' ? 'http://localhost:11434/v1' : 'https://api.openai.com/v1'}
+                    style={{ width: '100%', padding: '6px 8px' }} />
+                </label>
+              )}
+              {aiForm.provider !== 'off' && (
+                <>
+                  <label>Model (optional)
+                    <input value={aiForm.model} onChange={e => setAiForm({ ...aiForm, model: e.target.value })} placeholder="Default for the provider"
+                      style={{ width: '100%', padding: '6px 8px' }} />
+                  </label>
+                  <label>API key
+                    <input type="password" autoComplete="off" value={aiForm.api_key} onChange={e => setAiForm({ ...aiForm, api_key: e.target.value })}
+                      placeholder={aiStatus?.api_key_saved ? 'Saved - leave blank to keep it' : (aiForm.provider === 'ollama' ? 'Not needed for Ollama' : 'Paste API key')}
+                      style={{ width: '100%', padding: '6px 8px' }} />
+                  </label>
+                </>
+              )}
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button type="button" onClick={saveAiSettings} style={{ padding: '6px 12px' }}>Save AI settings</button>
+                <span style={{ fontSize: 12 }}>{aiSaveMsg || (aiStatus ? (aiStatus.configured ? `AI is on (${aiStatus.active_provider || aiStatus.provider})` : (aiStatus.hint || 'AI is off')) : '')}</span>
+              </div>
+            </div>
+          </section>
           <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
             <button onClick={genCommentary} style={{ padding: '6px 12px' }}>AI Commentary</button>
           </div>

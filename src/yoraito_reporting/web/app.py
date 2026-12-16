@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from yoraito_reporting import __version__
 from yoraito_reporting.kpi import default_kpis, KPI_REGISTRY, evaluate_formula
@@ -84,6 +85,38 @@ def get_lineage(kpi_id: str, period: str | None = None, tenant_id: str = "defaul
     store = SnapshotStore(snapshot_root())
     rows = LineageStore.drill_down(store, tenant_id, kpi_id, period)
     return JSONResponse(content=rows)
+
+
+@app.get("/api/ai/status")
+def ai_status():
+    """Is an AI provider configured? Reads saved AI settings / environment; never returns the key."""
+    from yoraito_reporting import ai_config
+    return JSONResponse(content=ai_config.public_status())
+
+
+@app.get("/api/ai/settings")
+def ai_settings_get():
+    from yoraito_reporting import ai_config
+    return JSONResponse(content=ai_config.public_status())
+
+
+class AiSettingsBody(BaseModel):
+    provider: str = "auto"
+    model: str = ""
+    base_url: str = ""
+    api_key: str = ""
+    clear_api_key: bool = False
+
+
+@app.post("/api/ai/settings")
+def ai_settings_save(body: AiSettingsBody):
+    """Save the AI provider chosen in the app; it takes effect immediately and is stored locally."""
+    from yoraito_reporting import ai_config
+    try:
+        status = ai_config.save_settings(body.provider, body.model, body.base_url, body.api_key, body.clear_api_key)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+    return JSONResponse(content={**status, "saved": True})
 
 
 @app.post("/api/ai/commentary")

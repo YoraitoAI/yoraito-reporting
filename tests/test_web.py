@@ -103,6 +103,29 @@ def test_ai_off_without_a_model():
     assert r.status_code == 503
 
 
+def test_ai_settings_can_be_saved_and_never_return_the_key():
+    r = client.get("/api/ai/settings")
+    assert r.status_code == 200 and r.json()["configured"] is False
+    assert client.post("/api/ai/settings", json={"provider": "openai"}).status_code == 400
+    saved = client.post("/api/ai/settings", json={"provider": "openai", "api_key": "sk-test-secret", "model": "gpt-4o-mini"})
+    assert saved.status_code == 200 and saved.json()["configured"] is True
+    assert "sk-test-secret" not in saved.text
+    status = client.get("/api/ai/status").json()
+    assert status["provider"] == "openai" and status["active_provider"] == "openai"
+    assert status["api_key_saved"] is True and "sk-test-secret" not in str(status)
+    from yoraito_reporting.ai import default_llm
+    assert default_llm() is not None
+    off = client.post("/api/ai/settings", json={"provider": "off"}).json()
+    assert off["configured"] is False and default_llm() is None
+    assert client.post("/api/ai/settings", json={"provider": "auto", "base_url": "not a url"}).status_code == 400
+
+
+def test_ai_settings_supports_local_ollama_without_a_key():
+    from yoraito_reporting import ai_config
+    r = ai_config.save_settings("ollama", "llama3.2", "http://localhost:11434/v1")
+    assert r["configured"] is True and r["api_key_saved"] is False and r["provider"] == "ollama"
+
+
 def test_statements_endpoint():
     r = client.get("/api/statements/profit_and_loss")
     assert r.status_code == 200
