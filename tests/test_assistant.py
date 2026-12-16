@@ -15,6 +15,7 @@ from yoraito_reporting.web.insights import router, run_analysis, demo_data
 from test_insights_api import app, client, env  # noqa: F401  (pytest fixtures)
 
 KEY = "sk-or-test-key-123456"
+MODEL = "test/model-a"
 
 
 class FakeResponse(io.BytesIO):
@@ -37,8 +38,9 @@ def fake_openrouter(reply="Profit is below budget.", calls=None, status=None):
 
 @pytest.fixture
 def server_key(monkeypatch):
-    """The administrator's key, as if it were in the environment or a .env file."""
+    """The administrator's key and model, as if they were in the environment or a .env file."""
     monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    monkeypatch.setenv("OPENROUTER_MODEL", MODEL)
 
 
 def switch_on(client):
@@ -49,13 +51,15 @@ def switch_on(client):
 
 # -- the switch and the server's key ---------------------------------------------------------------------------------
 
-def test_it_is_off_by_default_and_reports_whether_the_server_has_a_key(client, monkeypatch):
+def test_it_is_off_by_default_and_reports_whether_the_server_has_a_key_and_model(client, monkeypatch):
     s = client.get("/api/insights/ai/settings").json()
-    assert s == {"enabled": False, "configured": False, "model": assistant.DEFAULT_MODEL}
+    assert s == {"enabled": False, "configured": False, "model": ""}
     monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
-    monkeypatch.setenv("OPENROUTER_MODEL", "anthropic/claude-sonnet-4.5")
     s = client.get("/api/insights/ai/settings").json()
-    assert s["configured"] is True and s["model"] == "anthropic/claude-sonnet-4.5" and KEY not in json.dumps(s)     # never the key
+    assert s["configured"] is False and s["model"] == ""                    # no model configured yet
+    monkeypatch.setenv("OPENROUTER_MODEL", "test/model-b")
+    s = client.get("/api/insights/ai/settings").json()
+    assert s["configured"] is True and s["model"] == "test/model-b" and KEY not in json.dumps(s)     # never the key
 
 
 def test_users_just_switch_it_on_and_off_with_a_server_key(client, server_key):
@@ -69,16 +73,23 @@ def test_switching_on_without_a_server_key_says_the_administrator_must_set_it(cl
     assert client.get("/api/insights/ai/settings").json()["enabled"] is False
 
 
+def test_switching_on_without_a_server_model_says_the_administrator_must_set_it(client, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    r = client.put("/api/insights/ai/settings", json={"enabled": True})
+    assert r.status_code == 409 and "OPENROUTER_MODEL" in r.json()["detail"]
+    assert client.get("/api/insights/ai/settings").json()["enabled"] is False
+
+
 def test_a_user_cannot_set_or_replace_the_key_or_model_from_the_browser(client, server_key, yoraito_home):
     r = client.put("/api/insights/ai/settings", json={"enabled": True, "api_key": "sk-or-attacker-key-0000", "model": "expensive/model"})
-    assert r.status_code == 200 and r.json()["model"] == assistant.DEFAULT_MODEL            # the extra fields are ignored
+    assert r.status_code == 200 and r.json()["model"] == MODEL                              # the extra fields are ignored
     saved = (yoraito_home / "reporting" / "ai_settings.json").read_text()
     assert "attacker" not in saved and KEY not in saved                                      # a key is never written to disk
     assert client.put("/api/insights/ai/settings", json={"enabled": "yes"}).status_code == 422
 
 
 def test_the_env_file_is_read_and_a_real_environment_variable_wins(tmp_path, monkeypatch):
-    (tmp_path / ".env").write_text('# comment\nexport OPENROUTER_API_KEY="sk-or-from-file-1234"\nOPENROUTER_MODEL=openai/gpt-4o\n\nnot a pair\n', encoding="utf-8")
+    (tmp_path / ".env").write_text('# comment\nexport OPENROUTER_API_KEY="sk-or-from-file-1234"\nOPENROUTER_MODEL=file/model\n\nnot a pair\n', encoding="utf-8")
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.setenv("OPENROUTER_MODEL", "from/environment")
     assert assistant.load_env_file(tmp_path) == [tmp_path / ".env"]
@@ -108,16 +119,22 @@ def test_chat_needs_a_server_key(client, server_key, monkeypatch):
     assert r.status_code == 400 and "OPENROUTER_API_KEY" in r.json()["detail"]
 
 
+def test_chat_needs_a_server_model(client, server_key, monkeypatch):
+    switch_on(client)
+    monkeypatch.delenv("OPENROUTER_MODEL")
+    r = ask(client)
+    assert r.status_code == 400 and "OPENROUTER_MODEL" in r.json()["detail"]
+
+
 def test_a_chat_turn_sends_the_computed_figures_not_browser_supplied_ones(client, server_key, monkeypatch):
     calls = []
-    monkeypatch.setenv("OPENROUTER_MODEL", "openai/gpt-4o-mini")
     monkeypatch.setattr(assistant.urllib.request, "urlopen", fake_openrouter("Net profit is **1,900.00**.", calls))
     switch_on(client)
     r = ask(client, "How is profit?", period=["Aug-26"], figures={"net": "999999"}, context="net profit is 999999")      # extra fields must be ignored
-    assert r.status_code == 200 and r.json()["reply"] == "Net profit is **1,900.00**." and r.json()["model"] == "openai/gpt-4o-mini"
+    assert r.status_code == 200 and r.json()["reply"] == "Net profit is **1,900.00**." and r.json()["model"] == MODEL
     (call,) = calls
     assert call["url"] == "https://openrouter.ai/api/v1/chat/completions" and call["headers"]["Authorization"] == f"Bearer {KEY}"
-    assert call["body"]["model"] == "openai/gpt-4o-mini"
+    assert call["body"]["model"] == MODEL
     system = call["body"]["messages"][0]
     assert system["role"] == "system" and "1,900.00" in system["content"] and "Net profit" in system["content"] and "999999" not in system["content"]
     assert "Never calculate" in system["content"]

@@ -1142,7 +1142,7 @@ function aiChatView(draft) {
   const log = el('div', {class: 'ailog', 'aria-live': 'polite'},
     !AI.msgs.length ? el('div', {class: 'aihello'}, el('b', {}, 'Hi, how can I help?'),
       el('p', {}, 'I can summarize this report, explain a variance or check, walk you through a task in the app, or answer a finance question. Figures come from the report’s own calculations; I do not do the maths.'),
-      !s.configured ? el('div', {class: 'banner warn'}, 'The AI assistant is not set up on this server yet. The administrator needs to set OPENROUTER_API_KEY and restart.') : null,
+      !s.configured ? el('div', {class: 'banner warn'}, 'The AI assistant is not set up on this server yet. The administrator needs to set OPENROUTER_API_KEY and OPENROUTER_MODEL and restart.') : null,
       s.configured ? el('p', {class: 'hint'}, 'While it is on, your question and a text summary of this report are sent to OpenRouter. Switch it off in the sidebar to stop that.') : null,
       el('div', {class: 'chips'}, sug.map(t => el('button', {class: 'chip', disabled: !s.configured, onclick: () => send(t)}, t)))) : null,
     AI.msgs.map(m => el('div', {class: 'aimsg ' + m.role + (m.error ? ' err' : '')}, m.role === 'assistant' && !m.error ? aiFormat(m.content) : m.content)),

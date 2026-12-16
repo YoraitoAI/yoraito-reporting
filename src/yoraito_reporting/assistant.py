@@ -25,7 +25,7 @@ from typing import Any
 
 from .atomic import replace
 
-DEFAULT_MODEL = "openai/gpt-4o-mini"
+DEFAULT_MODEL = ""  # no default model: the administrator sets OPENROUTER_MODEL
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 MAX_HISTORY, MAX_MESSAGE, MAX_REPLY_TOKENS, TIMEOUT = 12, 4000, 900, 60
 
@@ -89,14 +89,14 @@ class AiSettings:
         return (os.environ.get("OPENROUTER_API_KEY") or "").strip()
 
     def model(self) -> str:
-        return (os.environ.get("OPENROUTER_MODEL") or "").strip() or DEFAULT_MODEL
+        return (os.environ.get("OPENROUTER_MODEL") or "").strip()
 
     def enabled(self) -> bool:
         return bool(self._read().get("enabled"))
 
     def public(self) -> dict:
-        """What the browser may see: on or off, and whether the server has a key. Never the key."""
-        return {"enabled": self.enabled(), "configured": bool(self.api_key()), "model": self.model()}
+        """What the browser may see: on or off, and whether the server has a key and model. Never the key."""
+        return {"enabled": self.enabled(), "configured": bool(self.api_key() and self.model()), "model": self.model()}
 
     def update(self, *, enabled: bool) -> dict:
         with self._lock:
@@ -217,9 +217,12 @@ def chat(settings: AiSettings, messages: Any, context: str, *, opener: Any = Non
     key = settings.api_key()
     if not key:
         raise AssistantError("The AI assistant is not set up on this server yet: the administrator needs to set OPENROUTER_API_KEY (for example in a .env file) and restart.", 400)
+    model = settings.model()
+    if not model:
+        raise AssistantError("The AI assistant has no model set: the administrator needs to set OPENROUTER_MODEL (for example in a .env file) and restart.", 400)
     msgs = _clean_messages(messages)
     base = (os.environ.get("OPENROUTER_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
-    payload = {"model": settings.model(), "max_tokens": MAX_REPLY_TOKENS, "temperature": 0.2,
+    payload = {"model": model, "max_tokens": MAX_REPLY_TOKENS, "temperature": 0.2,
                "messages": [{"role": "system", "content": SYSTEM_PROMPT + "\n\nREPORT CONTEXT (computed by the app's code):\n" + context}] + msgs}
     req = urllib.request.Request(base + "/chat/completions", data=json.dumps(payload).encode("utf-8"), method="POST",
                                  headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",

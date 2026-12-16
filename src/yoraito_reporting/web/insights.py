@@ -696,8 +696,8 @@ def api_ai_settings_save(body: dict, user: dict = Depends(require("edit"))):
     enabled = body.get("enabled")
     if not isinstance(enabled, bool):
         raise HTTPException(status_code=422, detail="'enabled' must be true or false.")
-    if enabled and not _ai_settings().api_key():
-        raise HTTPException(status_code=409, detail="The AI assistant is not set up on this server yet: the administrator needs to set OPENROUTER_API_KEY and restart.")
+    if enabled and not (_ai_settings().api_key() and _ai_settings().model()):
+        raise HTTPException(status_code=409, detail="The AI assistant is not set up on this server yet: the administrator needs to set OPENROUTER_API_KEY and OPENROUTER_MODEL (for example in a .env file) and restart.")
     return _json(_ai_settings().update(enabled=enabled))
 
 

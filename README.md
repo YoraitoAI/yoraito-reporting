@@ -31,8 +31,7 @@ uv run yoraito-reporting serve
 ## Budget analysis, checks and sign-off
 
 A full app at **http://127.0.0.1:17922/insights** (after `yoraito-reporting serve`): land on an Overview, and move between
-views from a sidebar. Added from a comparison with the reedai close platform (see [docs/REEDAI_GAP_ANALYSIS.md](docs/REEDAI_GAP_ANALYSIS.md)).
-All figures are computed by code (`Decimal`), never by an AI.
+views from a sidebar. All figures are computed by code (`Decimal`), never by an AI.
 
 **No login.** This is a single-user app: your data stays on your computer, so there are no accounts, passwords or roles. The server listens on
 `127.0.0.1` only (keep it that way, since nothing asks for a password), and requests that another website's page tries to make are refused.
@@ -47,10 +46,10 @@ The **key belongs to whoever runs the server**; users never type or see one. Cop
 
 ```
 OPENROUTER_API_KEY=sk-or-...            # required for the assistant
-OPENROUTER_MODEL=openai/gpt-4o-mini     # optional, any OpenRouter model name
+OPENROUTER_MODEL=your-model-id          # required: any OpenRouter model name
 ```
 
-A real environment variable wins over the `.env` file; with Docker, `docker compose` passes both through. Without a key the switch says "Not set up" and explains what to do.
+A real environment variable wins over the `.env` file; with Docker, `docker compose` passes both through. Without a key and model the switch says "Not set up" and explains what to do.
 The assistant never does the maths: the server rebuilds the figures from the saved report, sends the model a text summary of them, and tells it to quote only those numbers.
 While it is on, a user's question and that summary go to OpenRouter and are billed to the server's key; switching it off stops that.
 
