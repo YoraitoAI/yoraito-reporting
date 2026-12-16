@@ -8,8 +8,8 @@ one local user. Because nothing asks for a password, the server listens on 127.0
 * state-changing requests are refused when a browser ``Origin`` header names a different host (so a web page on another site
   cannot make your browser change your data);
 * the person acting on a review is always the local user, never a typed name;
-* the AI assistant is off until the user switches it on, only ever sees figures the code already computed, and its API key is
-  never sent back to the browser.
+* the AI assistant is off until the user switches it on, only ever sees figures the code already computed, and its API key is the
+  server's (``OPENROUTER_API_KEY``): users never type it and it is never sent to the browser.
 
 Every number is computed by deterministic ``Decimal`` code; amounts leave this API as strings so no precision is lost.
 """
@@ -692,17 +692,13 @@ def api_ai_settings(user: dict = Depends(require("view"))):
 
 @router.put("/api/insights/ai/settings")
 def api_ai_settings_save(body: dict, user: dict = Depends(require("edit"))):
-    """Switch the assistant on or off, and set the OpenRouter key and model. The key is write-only: it is never returned."""
+    """Switch the assistant on or off. The key and model are the server's (environment / .env), never set from the browser."""
     enabled = body.get("enabled")
-    if enabled is not None and not isinstance(enabled, bool):
+    if not isinstance(enabled, bool):
         raise HTTPException(status_code=422, detail="'enabled' must be true or false.")
-    for k in ("api_key", "model"):
-        if body.get(k) is not None and not isinstance(body[k], str):
-            raise HTTPException(status_code=422, detail=f"'{k}' must be text.")
-    try:
-        return _json(_ai_settings().update(enabled=enabled, api_key=body.get("api_key"), model=body.get("model")))
-    except assistant.AssistantError as exc:
-        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    if enabled and not _ai_settings().api_key():
+        raise HTTPException(status_code=409, detail="The AI assistant is not set up on this server yet: the administrator needs to set OPENROUTER_API_KEY and restart.")
+    return _json(_ai_settings().update(enabled=enabled))
 
 
 @router.post("/api/insights/ai/chat")

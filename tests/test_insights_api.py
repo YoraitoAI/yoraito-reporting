@@ -74,7 +74,7 @@ def test_cross_site_requests_are_refused(client):
     assert r.status_code == 403 and "Cross-site" in r.json()["detail"]
     same = client.post("/api/insights/analyze", json=demo(client), headers={"Origin": "http://testserver"})
     assert same.status_code == 200
-    assert client.put("/api/insights/ai/settings", json={"enabled": True}, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.put("/api/insights/ai/settings", json={"enabled": False}, headers={"Origin": "https://evil.example"}).status_code == 403
 
 
 # -- datasets ----------------------------------------------------------------------------------------------------

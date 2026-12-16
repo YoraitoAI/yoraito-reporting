@@ -5,8 +5,8 @@ Rules that keep it consistent with the rest of the app ("all figures computed by
 * the assistant is **off by default** and only runs when the person switches it on in the sidebar;
 * it never computes a figure: every number it may quote comes from a text summary of what the code already computed for the
   report on screen (:func:`build_context`), and the system prompt tells it to use only those numbers;
-* the API key is read from ``OPENROUTER_API_KEY`` (same name the other yoraito services use) or saved in the app's data folder;
-  it is never sent back to the browser (only "a key is set, ending in ...").
+* the API key belongs to the **server**: ``OPENROUTER_API_KEY`` from the environment or a ``.env`` file (same name the other yoraito
+  services use). Users only switch the assistant on; they never type, see or replace a key, and it is never sent to the browser.
 
 Only the standard library is used for the HTTP call, so nothing extra has to be installed.
 """
@@ -38,10 +38,35 @@ class AssistantError(Exception):
         self.status = status
 
 
-# -- settings (on/off, key, model) --------------------------------------------------------------------------------
+# -- the server's key, and the on/off switch ------------------------------------------------------------------------
+
+def load_env_file(*folders: Path) -> list[Path]:
+    """Read ``KEY=value`` lines from a ``.env`` file in each folder (default: the folder the server was started in and the project
+    folder) into the environment. A variable that is already set is never overridden, so a real environment variable wins."""
+    found = []
+    for folder in folders or (Path.cwd(), Path(__file__).resolve().parents[2]):
+        path = Path(folder) / ".env"
+        try:
+            lines = path.read_text(encoding="utf-8-sig").splitlines()
+        except OSError:
+            continue
+        found.append(path)
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            name, _, value = line.partition("=")
+            name, value = name.strip().removeprefix("export ").strip(), value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            if name and value:
+                os.environ.setdefault(name, value)
+    return found
+
 
 class AiSettings:
-    """``ai_settings.json`` in the data folder. The environment wins for the key so a deployment never has to store one."""
+    """Only the on/off switch is stored (``ai_settings.json`` in the data folder). The **key and model belong to the server**:
+    ``OPENROUTER_API_KEY`` and ``OPENROUTER_MODEL`` from the environment or a ``.env`` file. Users never type or see a key."""
 
     def __init__(self, root: Path) -> None:
         self.path = Path(root) / "ai_settings.json"
@@ -58,51 +83,27 @@ class AiSettings:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(f"{self.path.name}.{uuid.uuid4().hex}.tmp")
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        try:
-            os.chmod(tmp, 0o600)                      # best effort: the file may hold a key (no effect on Windows)
-        except OSError:
-            pass
         replace(tmp, self.path)
 
     def api_key(self) -> str:
-        return (os.environ.get("OPENROUTER_API_KEY") or "").strip() or str(self._read().get("api_key") or "").strip()
+        return (os.environ.get("OPENROUTER_API_KEY") or "").strip()
 
     def model(self) -> str:
-        return str(self._read().get("model") or "").strip() or (os.environ.get("OPENROUTER_MODEL") or "").strip() or DEFAULT_MODEL
-
-    def public(self) -> dict:
-        """What the browser may see. Never the key itself."""
-        data, key = self._read(), self.api_key()
-        return {"enabled": bool(data.get("enabled")), "configured": bool(key), "key_hint": ("…" + key[-4:]) if len(key) >= 8 else "",
-                "key_source": "environment" if (os.environ.get("OPENROUTER_API_KEY") or "").strip() else ("saved" if key else "none"),
-                "model": self.model(), "default_model": DEFAULT_MODEL}
-
-    def update(self, *, enabled: bool | None = None, api_key: str | None = None, model: str | None = None) -> dict:
-        with self._lock:
-            data = self._read()
-            if enabled is not None:
-                data["enabled"] = bool(enabled)
-            if api_key is not None:
-                key = api_key.strip()
-                if key and (len(key) < 8 or any(c.isspace() for c in key)):
-                    raise AssistantError("That does not look like an API key.", 422)
-                if key:
-                    data["api_key"] = key
-                else:
-                    data.pop("api_key", None)         # an empty value removes the saved key
-            if model is not None:
-                m = model.strip()
-                if m and (len(m) > 100 or any(c.isspace() for c in m)):
-                    raise AssistantError("That does not look like a model name (for example openai/gpt-4o-mini).", 422)
-                if m:
-                    data["model"] = m
-                else:
-                    data.pop("model", None)
-            self._write(data)
-        return self.public()
+        return (os.environ.get("OPENROUTER_MODEL") or "").strip() or DEFAULT_MODEL
 
     def enabled(self) -> bool:
         return bool(self._read().get("enabled"))
+
+    def public(self) -> dict:
+        """What the browser may see: on or off, and whether the server has a key. Never the key."""
+        return {"enabled": self.enabled(), "configured": bool(self.api_key()), "model": self.model()}
+
+    def update(self, *, enabled: bool) -> dict:
+        with self._lock:
+            data = self._read()
+            data["enabled"] = bool(enabled)
+            self._write(data)
+        return self.public()
 
 
 # -- what the assistant is told ------------------------------------------------------------------------------------
@@ -200,10 +201,10 @@ def _friendly(status: int, body: str) -> AssistantError:
         detail = str(err.get("message") or "")[:200]
     except Exception:  # noqa: BLE001
         pass
-    table = {401: "OpenRouter rejected the API key. Check it in the assistant settings.",
-             402: "The OpenRouter account has no credit left for this model. Add credit or pick a cheaper model.",
+    table = {401: "OpenRouter rejected the server's API key. The administrator needs to check OPENROUTER_API_KEY.",
+             402: "The OpenRouter account has no credit left for this model. The administrator needs to add credit or choose a cheaper OPENROUTER_MODEL.",
              403: "OpenRouter refused this request (key restrictions or a moderated prompt).",
-             404: "OpenRouter does not know this model name. Check it in the assistant settings.",
+             404: "OpenRouter does not know this model name. The administrator needs to check OPENROUTER_MODEL.",
              408: "OpenRouter took too long to answer. Try again.",
              429: "OpenRouter says there are too many requests right now. Wait a moment and try again."}
     return AssistantError(table.get(status) or f"OpenRouter returned an error ({status}). {detail}".strip(), 502)
@@ -215,7 +216,7 @@ def chat(settings: AiSettings, messages: Any, context: str, *, opener: Any = Non
         raise AssistantError("The AI assistant is switched off. Turn it on in the sidebar.", 403)
     key = settings.api_key()
     if not key:
-        raise AssistantError("No OpenRouter API key yet. Add one in the assistant settings (the gear icon), or set OPENROUTER_API_KEY.", 400)
+        raise AssistantError("The AI assistant is not set up on this server yet: the administrator needs to set OPENROUTER_API_KEY (for example in a .env file) and restart.", 400)
     msgs = _clean_messages(messages)
     base = (os.environ.get("OPENROUTER_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
     payload = {"model": settings.model(), "max_tokens": MAX_REPLY_TOKENS, "temperature": 0.2,

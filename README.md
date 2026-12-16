@@ -37,12 +37,20 @@ All figures are computed by code (`Decimal`), never by an AI.
 The review log records actions under the name `me`; set `YORAITO_USER='Asha'` to use your own name. Because one person prepares and approves, the
 sign-off screen says so honestly ("same person prepared and approved") instead of requiring a second approver.
 
-**AI assistant (OpenRouter).** An **AI assistant** switch sits at the bottom of the sidebar, off by default. Switch it on and a small round chat icon appears at the
-bottom right. It answers questions about the app (how to upload a trial balance, what a page shows, how sign-off works), summarizes the report on screen, explains
-variances and checks, and answers general finance questions. Open the gear in the panel to paste your OpenRouter API key and pick a model (default
-`openai/gpt-4o-mini`), or set `OPENROUTER_API_KEY` (optionally `OPENROUTER_MODEL`, `OPENROUTER_BASE_URL`) before starting the server. The key is stored only in the
-app's data folder and is never sent back to the browser. The assistant never does the maths: the server rebuilds the figures from the saved report, sends the
-model a text summary of them, and tells it to quote only those numbers. While it is on, your question and that summary go to OpenRouter and the model you chose; switch it off to stop that.
+**AI assistant (OpenRouter).** An **AI assistant** switch sits at the bottom of the sidebar, off by default. Users just switch it on and a small round chat icon
+appears at the bottom right. It answers questions about the app (how to upload a trial balance, what a page shows, how sign-off works), summarizes the report on screen,
+explains variances and checks, and answers general finance questions.
+
+The **key belongs to whoever runs the server**; users never type or see one. Copy `.env.example` to `.env` (git-ignored), put your key in it and start the server:
+
+```
+OPENROUTER_API_KEY=sk-or-...            # required for the assistant
+OPENROUTER_MODEL=openai/gpt-4o-mini     # optional, any OpenRouter model name
+```
+
+A real environment variable wins over the `.env` file; with Docker, `docker compose` passes both through. Without a key the switch says "Not set up" and explains what to do.
+The assistant never does the maths: the server rebuilds the figures from the saved report, sends the model a text summary of them, and tells it to quote only those numbers.
+While it is on, a user's question and that summary go to OpenRouter and are billed to the server's key; switching it off stops that.
 
 **What is in it**
 
@@ -67,7 +75,7 @@ expense accounts and the closing balance on the others. Add each month to the sa
 shows up as a balance-sheet imbalance, which closes the sign-off gate, so a missing ledger cannot go unnoticed.
 
 ```
-GET  /api/auth/me                  GET/PUT /api/insights/ai/settings        POST /api/insights/ai/chat
+GET  /api/auth/me                  GET/PUT /api/insights/ai/settings (on/off only)        POST /api/insights/ai/chat
 GET  /api/insights/workspace         POST /api/insights/analyze         POST /api/insights/report/mis
 GET/POST/PUT/DELETE /api/insights/datasets[/{id}[/activate]]          POST /api/insights/budget/upload | apply | apply-monthly
 GET  /api/insights/tb/sample        POST /api/insights/tb/parse | build

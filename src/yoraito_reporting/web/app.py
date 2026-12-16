@@ -9,12 +9,14 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from yoraito_reporting import __version__
+from yoraito_reporting import __version__, assistant
 from yoraito_reporting.kpi import default_kpis, KPI_REGISTRY, evaluate_formula
 from yoraito_reporting.lineage import LineageStore
 from yoraito_reporting.kpi_engine import compute_kpis
 
 DEFAULT_PORT = 17922
+
+assistant.load_env_file()          # OPENROUTER_API_KEY etc. from a .env file (a real environment variable wins)
 
 app = FastAPI(title="yoraito-reporting", description="Financial reporting", version=__version__)
 

@@ -7,6 +7,8 @@ services:
       - "127.0.0.1:17922:17922"      # no login: reachable from this computer only
     environment:
       - YORAITO_REPORTING_HOME=/data
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}      # from your shell or a .env file next to this compose file
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-}
     volumes:
       - reporting-data:/data
 volumes:

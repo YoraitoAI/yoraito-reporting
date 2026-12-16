@@ -197,7 +197,7 @@ function route() {
   if (!VIEWS()[name]) { location.hash = '#/overview'; return; }
   closeDrawer();
   renderNav(); renderTopbar();
-  if (AI.open && !AI.settingsView && !AI.msgs.length && !AI.busy) aiRender();
+  if (AI.open && !AI.msgs.length && !AI.busy) aiRender();
   const needsData = name !== 'data';
   const host = $('view');
   if (needsData && S.error) { host.replaceChildren(errorBox(S.error, analyze)); return; }
@@ -1076,7 +1076,7 @@ function tbPane() {
 /* ============================== AI assistant (OpenRouter) ============================== */
 /* Off until the person switches it on in the sidebar. Then a small round icon sits bottom-right and opens a chat panel.
    The server rebuilds the figures from the saved report and sends only that summary: the browser never sends numbers to the model. */
-const AI = {settings: null, open: false, settingsView: false, msgs: [], busy: false};
+const AI = {settings: null, open: false, msgs: [], busy: false};
 const AI_ICON = ['M4 5.5h16v10.5H10l-4.5 3.5V16H4z', 'M9 10.8h.01M12 10.8h.01M15 10.8h.01'];
 const AI_ASK = {overview: ['Summarize this report', 'What needs my attention?', 'Why is profit off budget?'], score: ['Explain this scorecard', 'Which measures are weak and why?'],
                 pl: ['Which lines drive the variance?', 'Summarize the P&L for me'], analysis: ['Explain the biggest drivers', 'What does run-rate tell me?'],
@@ -1088,15 +1088,10 @@ async function aiLoad() {
   try { AI.settings = await api('/api/insights/ai/settings', {quiet: true}); } catch (e) { AI.settings = null; }
   aiRender();
 }
-async function aiSave(body, quiet) {
-  try { AI.settings = await api('/api/insights/ai/settings', {method: 'PUT', body}); } catch (e) { toast(e.message, true); return false; }
-  if (!quiet) toast('Saved.');
-  aiRender(); return true;
-}
 async function aiSetEnabled(on) {
-  if (!(await aiSave({enabled: on}, true))) return;
-  if (on) { AI.open = true; AI.settingsView = !AI.settings.configured; } else { AI.open = false; }
-  aiRender();
+  try { AI.settings = await api('/api/insights/ai/settings', {method: 'PUT', body: {enabled: on}}); }
+  catch (e) { toast(e.message, true); await aiLoad(); return; }              // e.g. the server has no OpenRouter key yet
+  AI.open = on; aiRender();
 }
 
 /* the switch in the sidebar */
@@ -1108,7 +1103,7 @@ function aiRenderToggle() {
   const on = !!(AI.settings && AI.settings.enabled), known = !!AI.settings;
   host.replaceChildren(
     el('span', {class: 'aiico', 'aria-hidden': 'true'}, icon(AI_ICON)),
-    el('div', {class: 'aitxt label'}, el('b', {}, 'AI assistant'), el('span', {}, !known ? 'Unavailable' : on ? (AI.settings.configured ? 'On' : 'On: add an API key') : 'Off')),
+    el('div', {class: 'aitxt label'}, el('b', {}, 'AI assistant'), el('span', {}, !known ? 'Unavailable' : on ? 'On' : AI.settings.configured ? 'Off' : 'Not set up')),
     el('button', {class: 'sw', role: 'switch', 'aria-checked': on ? 'true' : 'false', 'aria-label': 'AI assistant', disabled: !known,
       title: on ? 'Turn the AI assistant off' : 'Turn the AI assistant on', onclick: () => aiSetEnabled(!on)}, el('i', {})));
 }
@@ -1126,7 +1121,7 @@ function aiRender() {
   if (panel) panel.remove();
   panel = el('section', {id: 'ai-panel', class: 'aipanel no-print', role: 'dialog', 'aria-label': 'AI assistant'});
   document.body.append(panel);
-  panel.replaceChildren(aiHeader(), AI.settingsView ? aiSettingsView() : aiChatView(keep));
+  panel.replaceChildren(aiHeader(), aiChatView(keep));
   const log = panel.querySelector('.ailog'); if (log) log.scrollTop = log.scrollHeight;
   const box = panel.querySelector('textarea, input'); if (box && !AI.busy) box.focus();
 }
@@ -1134,27 +1129,8 @@ function aiHeader() {
   const btn = (t, label, fn, extra) => el('button', {class: 'aibtn' + (extra || ''), title: label, 'aria-label': label, onclick: fn}, t);
   return el('header', {}, el('div', {}, el('b', {}, 'AI assistant'), el('span', {}, AI.settings ? AI.settings.model : '')),
     el('span', {class: 'grow'}),
-    AI.msgs.length && !AI.settingsView ? btn('Clear', 'Start a new conversation', () => { AI.msgs = []; aiRender(); }) : null,
-    btn('⚙', 'Settings: API key and model', () => { AI.settingsView = !AI.settingsView; aiRender(); }, AI.settingsView ? ' on' : ''),
+    AI.msgs.length ? btn('Clear', 'Start a new conversation', () => { AI.msgs = []; aiRender(); }) : null,
     btn('✕', 'Close', () => { AI.open = false; aiRender(); }));
-}
-function aiSettingsView() {
-  const s = AI.settings || {}, key = el('input', {type: 'password', placeholder: s.configured ? 'A key is set ' + s.key_hint + '. Paste a new one to replace it.' : 'sk-or-…', autocomplete: 'off', spellcheck: 'false'}),
-        model = el('input', {type: 'text', value: s.model || '', placeholder: s.default_model, autocomplete: 'off', spellcheck: 'false'});
-  const save = async () => {
-    const body = {model: model.value.trim()}; if (key.value.trim()) body.api_key = key.value.trim();
-    if (await aiSave(body)) { AI.settingsView = false; aiRender(); }
-  };
-  return el('div', {class: 'aiset'},
-    el('label', {class: 'f'}, 'OpenRouter API key', key),
-    s.key_source === 'environment' ? el('p', {class: 'hint'}, 'The key comes from the OPENROUTER_API_KEY environment variable of the server.') : null,
-    el('p', {class: 'hint'}, 'Create one at openrouter.ai/keys. It is stored only on this computer (in the app’s data folder) and is never shown again.'),
-    el('label', {class: 'f'}, 'Model', model),
-    el('p', {class: 'hint'}, 'Any OpenRouter model name, for example openai/gpt-4o-mini or anthropic/claude-sonnet-4.5.'),
-    el('div', {class: 'banner info'}, el('b', {}, 'What leaves this computer: '), 'while the assistant is on, your question and a text summary of the report on screen (lines, totals, checks) are sent to OpenRouter and the model you chose. Turn the assistant off in the sidebar to stop that.'),
-    el('div', {class: 'row'}, el('button', {class: 'btn', onclick: save}, 'Save'),
-      s.configured && s.key_source === 'saved' ? el('button', {class: 'btn sec', onclick: async () => { if (await aiSave({api_key: ''})) aiRender(); }}, 'Remove saved key') : null,
-      el('button', {class: 'btn sec', onclick: () => { AI.settingsView = false; aiRender(); }}, 'Back')));
 }
 function aiChatView(draft) {
   const s = AI.settings || {};
@@ -1166,7 +1142,8 @@ function aiChatView(draft) {
   const log = el('div', {class: 'ailog', 'aria-live': 'polite'},
     !AI.msgs.length ? el('div', {class: 'aihello'}, el('b', {}, 'Hi, how can I help?'),
       el('p', {}, 'I can summarize this report, explain a variance or check, walk you through a task in the app, or answer a finance question. Figures come from the report’s own calculations; I do not do the maths.'),
-      !s.configured ? el('div', {class: 'banner warn'}, 'Add your OpenRouter API key first (the ⚙ icon above).') : null,
+      !s.configured ? el('div', {class: 'banner warn'}, 'The AI assistant is not set up on this server yet. The administrator needs to set OPENROUTER_API_KEY and restart.') : null,
+      s.configured ? el('p', {class: 'hint'}, 'While it is on, your question and a text summary of this report are sent to OpenRouter. Switch it off in the sidebar to stop that.') : null,
       el('div', {class: 'chips'}, sug.map(t => el('button', {class: 'chip', disabled: !s.configured, onclick: () => send(t)}, t)))) : null,
     AI.msgs.map(m => el('div', {class: 'aimsg ' + m.role + (m.error ? ' err' : '')}, m.role === 'assistant' && !m.error ? aiFormat(m.content) : m.content)),
     AI.busy ? el('div', {class: 'aimsg assistant'}, el('span', {class: 'dots'}, el('i'), el('i'), el('i'))) : null);
@@ -1195,7 +1172,7 @@ async function aiSend(text) {
     AI.msgs.push({role: 'assistant', content: r.reply});
   } catch (e) {
     AI.msgs.push({role: 'assistant', content: e.message, error: true});
-    if (e.status === 403 || e.status === 400) await aiLoad();                  // switched off elsewhere, or no key: bring the sidebar and settings up to date
+    if (e.status === 403 || e.status === 400) await aiLoad();                  // switched off elsewhere, or no key: bring the sidebar up to date
   }
   AI.busy = false; aiRender();
 }
