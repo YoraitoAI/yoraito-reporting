@@ -13,18 +13,28 @@ from pptx.util import Inches
 from .charts import render_png
 
 
+from reportlab.lib.pagesizes import A4, letter, landscape, portrait
+
+PAGE_SIZES = {"A4": A4, "Letter": letter}
+
+
 def build_pdf(title: str, lines: list[str], charts: list[tuple[str, list[tuple[str, float]]]] | None = None,
-              commentary: str | None = None) -> bytes:
+              commentary: str | None = None, page_size: str = "Letter", orientation: str = "portrait") -> bytes:
+    ps = PAGE_SIZES.get(page_size, letter)
+    if orientation == "landscape":
+        ps = landscape(ps)
+    else:
+        ps = portrait(ps)
     buf = io.BytesIO()
-    c = canvas.Canvas(buf, pagesize=letter)
-    c.drawString(72, 750, title)
-    y = 720
+    c = canvas.Canvas(buf, pagesize=ps)
+    c.drawString(72, ps[1] - 50, title)
+    y = ps[1] - 80
     for line in lines:
         c.drawString(72, y, line)
         y -= 14
         if y < 72:
             c.showPage()
-            y = 750
+            y = ps[1] - 50
     if charts:
         for chart_title, data in charts:
             img = ImageReader(io.BytesIO(render_png(chart_title, data)))
@@ -32,7 +42,7 @@ def build_pdf(title: str, lines: list[str], charts: list[tuple[str, list[tuple[s
             y -= 200
             if y < 72:
                 c.showPage()
-                y = 750
+                y = ps[1] - 50
     if commentary:
         c.drawString(72, y, "Commentary:")
         y -= 14
@@ -41,7 +51,7 @@ def build_pdf(title: str, lines: list[str], charts: list[tuple[str, list[tuple[s
             y -= 14
             if y < 72:
                 c.showPage()
-                y = 750
+                y = ps[1] - 50
     c.save()
     return buf.getvalue()
 

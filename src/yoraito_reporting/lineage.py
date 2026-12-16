@@ -54,6 +54,16 @@ def get_lineage(store, tenant_id, kpi_id, period=None):
     return LineageStore.drill_down(store, tenant_id, kpi_id, period)
 
 
+def drill_down_chain(store, tenant_id, kpi_id, period=None):
+    """Return lineage records grouped by level for full drill-down."""
+    rows = LineageStore.drill_down(store, tenant_id, kpi_id, period)
+    chain = {"kpi": kpi_id, "period": period, "levels": {}}
+    for r in rows:
+        st = r.get("source_type", "unknown")
+        chain["levels"].setdefault(st, []).append(r)
+    return chain
+
+
 def drill_down(store, tenant_id, kpi_id, period=None):
     return LineageStore.drill_down(store, tenant_id, kpi_id, period)
 

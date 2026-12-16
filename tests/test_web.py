@@ -108,3 +108,112 @@ def test_forecast_endpoint():
     r = client.post("/api/forecast", json={"data": [{"period": "2026-01", "value": 10}, {"period": "2026-02", "value": 12}], "periods": 2})
     assert r.status_code == 200
     assert len(r.json()) == 4
+
+
+def test_cash_flow_endpoint():
+    r = client.post("/api/cash_flow", json={"values": {"operating_cash_flow": 100, "investing_cash_flow": -20, "financing_cash_flow": -10, "beginning_cash": 50}})
+    assert r.status_code == 200
+    assert "waterfall" in r.json()
+
+
+def test_profitability_endpoint():
+    r = client.post("/api/profitability", json={"values": {"revenue": 100, "cogs": 40, "operating_expenses": 20}})
+    assert r.status_code == 200
+    assert "net_income" in r.json()
+
+
+def test_insights_endpoint():
+    r = client.post("/api/insights", json={"entities": {"A": {"revenue": 100}, "B": {"revenue": 200}}, "metrics": ["revenue"]})
+    assert r.status_code == 200
+    assert "portfolio" in r.json()
+
+
+def test_benchmark_endpoint():
+    r = client.post("/api/benchmark", json={"entities": {"A": {"revenue": 100}, "B": {"revenue": 200}}, "metric": "revenue"})
+    assert r.status_code == 200
+    assert r.json()[0]["entity"] == "B"
+
+
+def test_templates_endpoint():
+    r = client.post("/api/templates", json={})
+    assert r.status_code == 200
+    assert len(r.json()) >= 5
+    r2 = client.post("/api/templates", json={"template_id": "board_pack"})
+    assert r2.status_code == 200
+    assert "sections" in r2.json()
+
+
+def test_auto_text_endpoint():
+    r = client.post("/api/auto_text", json={"text": "Revenue: {{revenue}}", "values": {"revenue": 100}})
+    assert r.status_code == 200
+    assert r.json()["resolved"] == "Revenue: 100"
+
+
+def test_three_way_forecast_endpoint():
+    r = client.post("/api/forecast/three_way", json={"values": {"revenue": 100, "cogs": 40, "operating_expenses": 20}, "periods": 3})
+    assert r.status_code == 200
+    assert "pl" in r.json()
+
+
+def test_lineage_chain_endpoint():
+    r = client.post("/api/lineage/chain", json={"kpi_id": "rev", "tenant_id": "default"})
+    assert r.status_code == 200
+    assert "levels" in r.json()
+
+
+def test_divisional_endpoint():
+    r = client.post("/api/divisional", json={"rows": [{"department": "Sales", "revenue": 100, "expenses": 40}], "dimension": "department"})
+    assert r.status_code == 200
+
+
+def test_goalseek_endpoint():
+    r = client.post("/api/goalseek", json={"target": 1000, "current": 800, "driver": "revenue", "sensitivity": 0.5})
+    assert r.status_code == 200
+    assert "gap" in r.json()
+
+
+def test_sharing_endpoint():
+    r = client.post("/api/sharing/share", json={"report_id": "r1", "emails": ["a@b.com"], "role": "viewer"})
+    assert r.status_code == 200
+    assert r.json()["shared"] is True
+
+
+def test_presentation_endpoint():
+    r = client.post("/api/presentation", json={"report": {"id": "r1", "title": "R"}})
+    assert r.status_code == 200
+    assert r.json()["mode"] == "presentation"
+
+
+def test_observation_endpoint():
+    r = client.post("/api/observation", json={"values": {"revenue": 100}, "rules": [{"kpi": "revenue", "operator": ">", "threshold": 50, "message": "high"}]})
+    assert r.status_code == 200
+    assert len(r.json()["messages"]) == 1
+
+
+def test_notifications_endpoint():
+    r = client.post("/api/notifications", json={"action": "create", "user_id": "u1", "title": "T", "message": "M"})
+    assert r.status_code == 200
+
+
+def test_nfc_endpoint():
+    r = client.post("/api/non_financial_consolidation", json={"entities": {"A": {"employees": 10}}, "metric": "employees"})
+    assert r.status_code == 200
+    assert r.json()["total"] == 10
+
+
+def test_branded_endpoint():
+    r = client.post("/api/reports/branded", json={"title": "BP", "lines": ["L1"], "brand": {"company_name": "Acme"}})
+    assert r.status_code == 200
+    assert r.content.startswith(b"%PDF")
+
+
+def test_schedule_endpoint():
+    r = client.post("/api/reports/schedule", json={"report_id": "r1", "schedule": "daily", "recipients": ["a@b.com"]})
+    assert r.status_code == 200
+    assert r.json()["status"] == "scheduled"
+
+
+def test_sidecar_endpoint():
+    r = client.post("/api/lineage/sidecar", json={"kpi_id": "rev", "tenant_id": "default"})
+    assert r.status_code == 200
+    assert "lineage" in r.json()
