@@ -8,5 +8,15 @@ e2e/playwright-report/
 # client MIS workbooks placed here for comparison are never committed
 MIS For *.xlsx
 
+# Node and editor junk
+node_modules/
+.DS_Store
+frontend/dist/
+
+desktop/node_modules/
+desktop/stage/
+release/
+/dist/
+
 # secrets: the OpenRouter key lives here, never in git
 .env

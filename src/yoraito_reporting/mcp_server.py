@@ -122,8 +122,15 @@ def reporting_comparison(entities: dict, metric: str) -> list[dict]:
     return compare_entities(entities, metric)
 
 
+def register(target, context) -> None:
+    """yoraito-mcp pack: the same reporting tools on the shared server, audited there."""
+    for tool in server._tool_manager.list_tools():
+        target.tool(name=tool.name, description=tool.description)(tool.fn)
+
+
 def main():
-    server.run("stdio")
+    from yoraito_core.mcp import serve_stdio
+    serve_stdio(server)
 
 
 if __name__ == "__main__":

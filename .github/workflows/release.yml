@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install
+        run: uv sync --frozen --extra dev
+      - name: Build the Windows installer
+        run: uv run --frozen --no-sync python desktop/build_desktop.py
+      - name: Smoke-test the packaged backend
+        shell: pwsh
+        run: |
+          $env:YORAITO_PORT = "17939"
+          $env:YORAITO_HOME = Join-Path $env:RUNNER_TEMP "yoraito-reporting-smoke"
+          $exe = "desktop\stage\backend\reporting-backend\reporting-backend.exe"
+          if (-not (Test-Path $exe)) { throw "The backend was not built: $exe" }
+          $p = Start-Process -FilePath $exe -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            try {
+              $health = Invoke-RestMethod -Uri "http://127.0.0.1:17939/api/health" -TimeoutSec 2
+              if ($health.status -eq "ok") { $ok = $true; break }
+            } catch { Start-Sleep -Seconds 1 }
+          }
+          if (-not $ok) { Stop-Process -Id $p.Id -Force; throw "The packaged backend did not answer /api/health." }
+          Stop-Process -Id $p.Id -Force
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: yoraito-reporting-windows
+          path: |
+            release/*.exe
+            release/*.sha256
+            release/RELEASE_NOTES.md
+            release/THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $assets = @(Get-ChildItem release\*.exe, release\*.sha256, release\RELEASE_NOTES.md, release\THIRD-PARTY-NOTICES.txt -ErrorAction SilentlyContinue | ForEach-Object FullName)
+          if ($assets.Count -lt 3) { throw "Expected the installer, MCP server and checksums in release/." }
+          gh release create $tag @assets `
+            --repo $env:GITHUB_REPOSITORY --title "Yoraito Reporting $tag" --notes-file release\RELEASE_NOTES.md --prerelease

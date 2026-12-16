@@ -1,6 +1,8 @@
 # yoraito-reporting
 
-Open-source financial reporting and analytics — an alternative to Fathom, Syft, and Spotlight Reporting. KPI dashboards, trend analysis, variance, MIS workbooks, board packs, and data lineage. Local-first: financial data stays on your machine. No per-entity fees.
+Open-source financial reporting and analytics, an alternative to Fathom, Syft and Spotlight Reporting. KPI dashboards, trend analysis, variance, MIS workbooks, board packs and data lineage. Local-first: financial data stays on your machine. No per-entity fees.
+
+**Status: alpha.** The `/insights` app and the CLI work from a trial balance. Check every output against your accounting system before relying on it. The legacy React dashboard at `/` is older than `/insights`; new work should use `/insights`.
 
 ## Features
 
@@ -10,15 +12,15 @@ Open-source financial reporting and analytics — an alternative to Fathom, Syft
 - **MIS workbook builder** — multi-sheet Excel (Income, Expenses, Balance Sheet, Cash Flow, Ratios) with config-driven head mapping.
 - **Board packs** — PDF and PowerPoint with embedded charts and AI commentary.
 - **Data lineage** — drill-down from KPI to source transaction, persisted to Parquet.
-- **AI integration** — AI proposes (commentary, SQL, anomaly narrative); code executes. No AI-generated numbers.
+- **AI integration** — AI proposes (commentary, SQL, anomaly narrative); code executes. No AI-generated numbers. Configure a provider in **AI settings** in the app; AI is off by default.
 - **MCP server** — exposes reporting tools to AI agents.
-- **Web UI** — React + @yoraito/ui dashboard with drill-down.
+- **Web app** — the local `/insights` app (sign-in, budget vs actual, MIS pack, review trail), plus a legacy React dashboard at `/`.
 - **CLI** — serve, verify, ingest, query, kpi, report.
 
 ## Quick start
 
 ```bash
-# install (yoraito-core must be a sibling checkout)
+# install; yoraito-core is fetched from its public commit
 uv sync --extra dev
 
 # run daemon
@@ -105,14 +107,24 @@ docker-compose up --build
 ## Tests
 
 ```bash
-uv run pytest -q            # 125+ unit/integration tests
+uv run pytest -q            # 600+ unit/integration tests
 cd e2e && npx playwright test  # Playwright smoke tests
 ```
 
 ## Architecture
 
-Python (FastAPI) daemon + React/@yoraito/ui web dashboard, DuckDB over Parquet (via yoraito-core), Decimal money, hash-chained event log, MCP server. See `docs/prds/` for the full PRD and vertical-slice plan.
+Python (FastAPI) daemon, the local `/insights` web app, a legacy React dashboard, DuckDB over Parquet (via yoraito-core), Decimal money, hash-chained event log, MCP server. See `docs/user_guide.md` for the user guide.
+
+## MCP server in the desktop install
+
+The Windows installer also ships `yoraito-reporting-mcp.exe` at
+`%LOCALAPPDATA%\Programs\Yoraito Reporting\resources\mcp\yoraito-reporting-mcp.exe`. The release page carries the same
+binary and its SHA-256. Add it as a local stdio MCP server.
+
+It reads and writes the same `~/.yoraito/reporting` data as the app. The Claude suite serves the
+same tools through `yoraito-mcp`; this standalone binary is for YoraitoWork, Cursor and other
+MCP clients.
 
 ## License
 
-MIT. See LICENSE.
+AGPL-3.0-only. See LICENSE.
