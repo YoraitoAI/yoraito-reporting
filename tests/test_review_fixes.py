@@ -383,31 +383,6 @@ def test_adding_a_month_after_somebody_else_saved_is_a_409(team):
     assert r.status_code == 409
 
 
-# -- sign-in lockout under parallel guessing ---------------------------------------------------------------------------------
-
-def test_parallel_password_guesses_cannot_all_get_through(client):
-    from fastapi.testclient import TestClient
-    from test_insights_api import app
-    results = []
-
-    def guess(i):
-        results.append(TestClient(app).post("/api/auth/login", json={"username": "admin", "password": f"wrong-guess-{i}"}).status_code)
-    threads = [threading.Thread(target=guess, args=(i,)) for i in range(14)]
-    [t.start() for t in threads]
-    [t.join() for t in threads]
-    assert results.count(401) <= 5 and results.count(429) >= 9
-
-
-def test_guesses_spread_over_many_addresses_still_lock_one_account(client):
-    from fastapi.testclient import TestClient
-    from test_insights_api import app
-    codes = []
-    for i in range(20):
-        c = TestClient(app, headers={"x-forwarded-for": f"10.0.0.{i}"}, client=(f"10.0.0.{i}", 5000))
-        codes.append(c.post("/api/auth/login", json={"username": "admin", "password": f"wrong-{i}"}).status_code)
-    assert 429 in codes
-
-
 # -- reviews are decided on saved data --------------------------------------------------------------------------------------
 
 def test_a_review_of_a_flat_dataset_goes_stale_when_its_figures_change(team):

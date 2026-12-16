@@ -4,7 +4,7 @@ services:
       context: ..
       dockerfile: yoraito-reporting/Dockerfile
     ports:
-      - "17922:17922"
+      - "127.0.0.1:17922:17922"      # no login: reachable from this computer only
     environment:
       - YORAITO_REPORTING_HOME=/data
     volumes:

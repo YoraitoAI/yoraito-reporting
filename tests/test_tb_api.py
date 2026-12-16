@@ -28,7 +28,7 @@ def build_tb(c, parsed, mapping=None, **extra):
     return c.post("/api/insights/tb/build", json=body)
 
 
-def test_the_sample_trial_balance_is_a_download_anyone_signed_in_can_get(team):
+def test_the_sample_trial_balance_is_a_plain_download(team):
     for c in team.values():
         r = c.get("/api/insights/tb/sample")
         assert r.status_code == 200 and "text/csv" in r.headers["content-type"] and "trial-balance-Aug-26.csv" in r.headers["content-disposition"]
@@ -44,7 +44,6 @@ def test_uploading_a_trial_balance_returns_layout_totals_and_proposals(team):
     by = {a["name"]: a for a in out["accounts"]}
     assert by["Salaries and wages"]["section"] == "expense" and by["Salaries and wages"]["group"] == "Employee cost" and by["Salaries and wages"]["method"] == "name-rule"
     assert by["Sundry ledger X"]["confidence"] < 0.8 and set(out["sections"]) == {"income", "expense", "asset", "liability", "equity", "ignore"}
-    assert parse_tb(team["viewer"], sample_tb(team["admin"])).status_code == 403 and parse_tb(team["approver"], sample_tb(team["admin"])).status_code == 403
 
 
 @pytest.mark.parametrize("content, message", [(b"just some text\nwith no table", "Could not find the table"), (b"Account,Debit,Credit\nCash,0,0\n", "no accounts with a balance")])
@@ -112,12 +111,6 @@ def test_build_validation(client, change, message):
     body = {"accounts": [{k: a[k] for k in ("name", "code", "group", "debit", "credit")} for a in parsed["accounts"]], "mapping": accepted_mapping(parsed), "period": "Aug-26", "title": "T", **change}
     r = client.post("/api/insights/tb/build", json=body)
     assert r.status_code == 422 and message in r.json()["detail"]
-
-
-def test_only_editors_can_build(team):
-    parsed = parse_tb(team["admin"], sample_tb(team["admin"])).json()
-    for role in ("viewer", "approver"):
-        assert build_tb(team[role], parsed).status_code == 403
 
 
 def test_monthly_budget_fills_a_trial_balance_dataset(client):

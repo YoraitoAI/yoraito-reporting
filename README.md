@@ -28,23 +28,21 @@ uv run yoraito-reporting serve
 
 ## Budget analysis, checks and sign-off
 
-A full app at **http://127.0.0.1:17922/insights** (after `yoraito-reporting serve`): sign in, land on an Overview, and move between
+A full app at **http://127.0.0.1:17922/insights** (after `yoraito-reporting serve`): land on an Overview, and move between
 views from a sidebar. Added from a comparison with the reedai close platform (see [docs/REEDAI_GAP_ANALYSIS.md](docs/REEDAI_GAP_ANALYSIS.md)).
 All figures are computed by code (`Decimal`), never by an AI.
 
-**Signing in.** Start the server with an admin password, then sign in as `admin`:
+**No login.** This is a single-user app: your data stays on your computer, so there are no accounts, passwords or roles. The server listens on
+`127.0.0.1` only (keep it that way, since nothing asks for a password), and requests that another website's page tries to make are refused.
+The review log records actions under the name `me`; set `YORAITO_USER='Asha'` to use your own name. Because one person prepares and approves, the
+sign-off screen says so honestly ("same person prepared and approved") instead of requiring a second approver.
 
-```bash
-YORAITO_ADMIN_PASSWORD='choose-a-long-password' uv run yoraito-reporting serve      # optional: YORAITO_ADMIN_USER (default admin)
-python -m yoraito_reporting.auth create-user asha --role preparer                   # more accounts (or use the Users page)
-```
-
-With no account configured nobody can sign in (there is deliberately no "first visitor becomes admin" screen).
-Roles: **admin** (everything, manages users) · **approver** (comments; approves, rejects, reopens) · **preparer** (edits data, comments, submits for review) · **viewer** (read only).
-Passwords are salted PBKDF2 hashes; the cookie holds only a random token, so a role change or disabled account takes effect immediately;
-five failed sign-ins lock that user and client out for five minutes; state-changing requests from another site are refused.
-Sessions live in memory, so restarting the server signs everyone out. This login protects the new `/insights` app and its API;
-the existing `/api/...` endpoints of the older dashboard are unchanged.
+**AI assistant (OpenRouter).** An **AI assistant** switch sits at the bottom of the sidebar, off by default. Switch it on and a small round chat icon appears at the
+bottom right. It answers questions about the app (how to upload a trial balance, what a page shows, how sign-off works), summarizes the report on screen, explains
+variances and checks, and answers general finance questions. Open the gear in the panel to paste your OpenRouter API key and pick a model (default
+`openai/gpt-4o-mini`), or set `OPENROUTER_API_KEY` (optionally `OPENROUTER_MODEL`, `OPENROUTER_BASE_URL`) before starting the server. The key is stored only in the
+app's data folder and is never sent back to the browser. The assistant never does the maths: the server rebuilds the figures from the saved report, sends the
+model a text summary of them, and tells it to quote only those numbers. While it is on, your question and that summary go to OpenRouter and the model you chose; switch it off to stop that.
 
 **What is in it**
 
@@ -57,9 +55,8 @@ the existing `/api/...` endpoints of the older dashboard are unchanged.
 - **Analysis** (drivers by group, % of revenue, month on month, run-rate) and **Revenue FX** (variance split into volume and exchange rate).
 - **Checks**: trial balance balances, assets = liabilities + equity, profit ties out, mapping and budget coverage, duplicate and negative lines, spikes. A critical failure blocks sign-off.
 - **Reports**: a chart-based report: income, expenses and profit by month; a **profit bridge** (budget profit to actual profit through the biggest drivers); donuts for where the money goes and comes from; budget vs actual by group; costs as a share of revenue; the volume-vs-exchange-rate split; and **your own charts** (pick lines and a type: bars, stacked, line, area, donut). Plus the commentary, a management workbook (`.xlsx`, variances and totals are live formulas) and print/PDF.
-- **Review & sign-off**: submit, approve, reject or reopen as the signed-in person; comments; a tamper-evident audit trail. The server loads the saved dataset itself, so the checks cannot be bypassed by sending different figures. Approval needs a prior submission by a **different** person (nobody approves their own work, admin included), is blocked by a critical check, and is dropped if the saved figures for that period change.
+- **Review & sign-off**: submit, approve, reject or reopen; comments; a tamper-evident audit trail. The server loads the saved dataset itself, so the checks cannot be bypassed by sending different figures. Approval needs a prior submission, is blocked by a critical check, and is dropped if the saved figures for that period change.
 - **Data**: **upload a trial balance and the MIS is built** (see below); saved datasets (a sample is loaded the first time); import a budget from Excel month by month (it proposes matches; you confirm); or upload a P&L CSV / paste JSON.
-- **Users** (admin) and **My account** (change password).
 
 **From trial balance to MIS.** On **Data -> Trial balance -> MIS**: upload a CSV or Excel trial balance (or click *Try the sample trial balance*).
 The layout is read from the header text, never guessed from the numbers, and shown back to you (which column is Debit, which row is the header, which rows were skipped).
@@ -70,7 +67,7 @@ expense accounts and the closing balance on the others. Add each month to the sa
 shows up as a balance-sheet imbalance, which closes the sign-off gate, so a missing ledger cannot go unnoticed.
 
 ```
-POST /api/auth/login | logout        GET /api/auth/me        GET/POST/PATCH/DELETE /api/auth/users
+GET  /api/auth/me                  GET/PUT /api/insights/ai/settings        POST /api/insights/ai/chat
 GET  /api/insights/workspace         POST /api/insights/analyze         POST /api/insights/report/mis
 GET/POST/PUT/DELETE /api/insights/datasets[/{id}[/activate]]          POST /api/insights/budget/upload | apply | apply-monthly
 GET  /api/insights/tb/sample        POST /api/insights/tb/parse | build
