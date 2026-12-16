@@ -255,7 +255,6 @@ def test_uploading_a_multi_month_workbook_answers_with_all_months_and_proposals(
     out = r.json()
     assert out["multi"] is True and [p["period"] for p in out["periods"]] == ["Apr-26", "May-26"] and all(p["balanced"] for p in out["periods"])
     assert all(a["section"] for a in out["accounts"]) and {a["method"] for a in out["accounts"]} <= {"tally-group", "name-rule"}
-    assert upload(team["viewer"], tally_workbook()).status_code == 403
 
 
 def test_building_every_month_at_once_makes_one_dataset_with_balance_sheets_and_adjustments(team):

@@ -17,3 +17,6 @@ desktop/node_modules/
 desktop/stage/
 release/
 /dist/
+
+# secrets: the OpenRouter key lives here, never in git
+.env

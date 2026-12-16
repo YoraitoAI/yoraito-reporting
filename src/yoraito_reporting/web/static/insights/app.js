@@ -59,11 +59,10 @@ async function api(path, {method = 'GET', body, form, quiet} = {}) {
     res = await fetch(path, form ? {method, body: form} : {method, headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined});
   } catch (e) { throw new Error('Cannot reach the app. Is the server still running?'); }
   let j = null; try { j = await res.json(); } catch (e) {}
-  if (res.status === 401 && S.user && !quiet) { S.user = null; renderLogin('Your session ended. Please sign in again.'); throw new Error('Signed out'); }
   if (!res.ok) { const d = j && j.detail, err = new Error(typeof d === 'string' ? d : Array.isArray(d) ? d.map(x => x.msg).join('; ') : 'HTTP ' + res.status); err.status = res.status; throw err; }
   return j;
 }
-const can = p => !!(S.user && S.user.permissions.includes(p));
+const can = () => true;                       // one local user: everything is allowed
 async function copyText(text) {
   try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch (e) {}
   const ta = el('textarea', {style: 'position:fixed;left:-9999px;top:0', 'aria-hidden': 'true'}); ta.value = text; document.body.append(ta); ta.select();      // plain-http pages have no clipboard API
@@ -90,43 +89,11 @@ const when = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocale
 const reportId = () => ((S.ws.active_id || 'report') + ':' + (S.period.join('_') || 'all')).replace(/[^\w.:\-]+/g, '-').slice(0, 120);
 const analysisInput = () => ({...S.data, period_months: S.period, months_elapsed: Math.max(1, S.period.length || (S.data.months || []).length || 1)});
 
-/* ============================== boot, login, session ============================== */
+/* ============================== boot ============================== */
 async function boot() {
   try { S.me = await api('/api/auth/me', {quiet: true}); } catch (e) { $('root').replaceChildren(errorBox(e.message, boot)); return; }
-  if (!S.me.authenticated) { renderLogin(); return; }
   S.user = S.me.user;
   await loadWorkspace();
-}
-
-function renderLogin(notice) {
-  const configured = S.me ? S.me.configured : true;
-  const setup = !configured;
-  const u = el('input', {type: 'text', autocomplete: 'username', required: true, autofocus: true, value: setup ? 'admin' : ''});
-  const p = el('input', {type: 'password', autocomplete: setup ? 'new-password' : 'current-password', required: true});
-  const confirm = setup ? el('input', {type: 'password', autocomplete: 'new-password', required: true}) : null;
-  const err = el('div', {class: 'banner err', hidden: true});
-  const go = el('button', {class: 'btn', type: 'submit', style: 'justify-content:center;padding:11px'}, setup ? 'Create the admin account' : 'Sign in');
-  const form = el('form', {onsubmit: async ev => {
-    ev.preventDefault(); err.hidden = true;
-    if (setup && p.value !== confirm.value) { err.textContent = 'The two passwords do not match.'; err.hidden = false; return; }
-    go.disabled = true; go.textContent = setup ? 'Creating…' : 'Signing in…';
-    try {
-      S.me = await api(setup ? '/api/auth/setup' : '/api/auth/login', {method: 'POST', body: {username: u.value, password: p.value}, quiet: true});
-      S.user = S.me.user; await loadWorkspace();
-    } catch (e) { err.textContent = e.message; err.hidden = false; go.disabled = false; go.textContent = setup ? 'Create the admin account' : 'Sign in'; p.value = ''; if (confirm) confirm.value = ''; p.focus(); }
-  }}, el('h1', {}, setup ? 'Set up this computer' : 'Sign in'),
-    notice ? el('div', {class: 'banner info'}, notice) : null,
-    setup ? el('div', {class: 'banner info'}, 'This is the first account for this copy. It is created only on this computer, and only because no account exists yet.') : null,
-    el('label', {class: 'f'}, 'Username', u), el('label', {class: 'f'}, setup ? 'Password (at least 8 characters)' : 'Password', p),
-    confirm ? el('label', {class: 'f'}, 'Repeat the password', confirm) : null, err, go);
-  $('root').replaceChildren(el('div', {class: 'login'}, el('div', {class: 'box'}, el('div', {class: 'brand'}, 'yoraito', el('span', {}, '·reporting')),
-    el('div', {class: 'tag'}, 'Budget analysis, reliability checks and sign-off'), form, el('div', {class: 'foot'}, 'Your data stays on this computer.'))));
-}
-
-async function logout() {
-  try { await api('/api/auth/logout', {method: 'POST', quiet: true}); } catch (e) {}
-  S.user = null; S.ws = S.data = S.res = S.review = null; S.me = {configured: true, authenticated: false};
-  renderLogin('You have been signed out.');
 }
 
 async function loadWorkspace() {
@@ -173,10 +140,9 @@ const NAV = [
   ['reports', 'Reports', ['M7 3.5h7l4 4V20H6V3.5z', 'M9 13h6M9 16.5h6'], 'view'],
   ['review', 'Review & sign-off', ['M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z', 'M8.5 12.2l2.3 2.3 4.7-5'], 'view'],
   ['data', 'Data', ['M12 4v11', 'M8 11.5 12 15.5l4-4', 'M5 18v1h14v-1'], 'view'],
-  ['users', 'Users', ['M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', 'M3.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5', 'M17 8v5M14.5 10.5h5'], 'users'],
 ];
 const TITLES = {overview: 'Overview', score: 'Business scorecard', pl: 'P&L: budget vs actual', analysis: 'Analysis', fx: 'Revenue: volume vs exchange rate', bs: 'Balance sheet', cf: 'Cash flow', checks: 'Reliability checks',
-                reports: 'Reports', review: 'Review & sign-off', data: 'Data', users: 'Users', account: 'My account'};
+                reports: 'Reports', review: 'Review & sign-off', data: 'Data'};
 
 function renderShell() {
   document.title = 'yoraito-reporting';
@@ -184,12 +150,11 @@ function renderShell() {
     el('aside', {class: 'side', 'aria-label': 'Main'}, el('div', {class: 'top'}, el('div', {class: 'brand'}, 'yoraito', el('span', {}, '·reporting')),
       el('button', {class: 'toggle', title: 'Collapse or expand the menu', 'aria-label': 'Collapse or expand the menu', onclick: () => { S.collapsed = !S.collapsed; store.set('collapsed', S.collapsed ? '1' : '0'); $('app').classList.toggle('collapsed', S.collapsed); }}, '‹')),
       el('div', {class: 'dataset', id: 'ds'}), el('nav', {class: 'nav', id: 'nav'}),
-      el('div', {class: 'user'}, el('a', {href: '#/account', title: 'My account', 'aria-label': 'My account', style: 'display:flex;align-items:center;gap:10px;text-decoration:none;min-width:0'},
-        el('div', {class: 'avatar'}, S.user.username[0].toUpperCase()), el('div', {class: 'who'}, el('b', {}, S.user.username), el('span', {}, S.user.role))),
-        el('button', {class: 'out', title: 'Sign out', 'aria-label': 'Sign out', onclick: logout}, '⎋'))),
+      aiToggle()),
     el('div', {class: 'main'}, el('header', {class: 'topbar', id: 'topbar'}), el('main', {id: 'view', tabindex: '-1'}),
-      el('div', {class: 'footer'}, el('span', {}, 'yoraito-reporting · all figures computed by code, never by AI'), el('span', {}, 'Signed in as ' + S.user.username + ' (' + S.user.role + ')')))));
+      el('div', {class: 'footer'}, el('span', {}, 'yoraito-reporting · all figures computed by code, never by AI')))));
   window.removeEventListener('hashchange', route); window.addEventListener('hashchange', route);
+  aiLoad();
 }
 
 function renderNav() {
@@ -197,7 +162,6 @@ function renderNav() {
   const checks = S.res ? S.res.checks : null, issues = checks ? checks.warn + checks.fail : 0;
   const cur = parseHash().name;
   nav.replaceChildren(...NAV.filter(n => can(n[3])).flatMap(([id, text, paths]) => [
-    id === 'users' ? el('div', {class: 'sep'}) : null,
     el('a', {href: '#/' + id, 'aria-current': cur === id ? 'page' : null, title: text}, icon(paths), el('span', {class: 'label'}, text),
       id === 'checks' && issues ? el('span', {class: 'badge label', style: checks.critical ? '' : 'background:#d99a00'}, issues) : null)]).filter(Boolean));
   const ds = $('ds'); if (ds) ds.replaceChildren(el('b', {}, S.ws.title), S.ws.demo ? el('span', {}, 'Sample data') : null);
@@ -215,7 +179,7 @@ function renderTopbar() {
       el('button', {class: 'btn small', onclick: () => setPeriod(boxes.map(b => b.querySelector('input')).filter(i => i.checked).map(i => i.value))}, 'Apply'))) : null;
   const unit = el('label', {class: 'ctl'}, 'Units', el('select', {'aria-label': 'Units', onchange: e => { S.unit = e.target.value; store.set('unit', S.unit); renderTopbar(); route(); }},
     Object.keys(UNITS).map(u => el('option', {value: u, selected: u === S.unit}, u))));
-  const name = parseHash().name, general = ['data', 'users', 'account'].includes(name);       // period and units do not apply to these pages
+  const name = parseHash().name, general = name === 'data';       // period and units do not apply to these pages
   bar.replaceChildren(...[el('div', {}, el('h1', {}, TITLES[name] || 'Overview'), el('div', {class: 'sub'}, S.ws.title + (S.res && !general ? ' · ' + (S.res.period_months.join(', ') || 'all periods') : ''))),
     el('span', {class: 'grow'}), general ? null : menu, general ? null : unit,
     hasMonths && !S.ws.demo ? el('button', {class: 'btn small no-print', title: 'Complete MIS: Summary P&L, Summary BS with a check row, cash flow, metrics and adjustments for every month, with live formulas', onclick: ev => downloadPack(ev.currentTarget)}, '⬇ Download MIS') : null].filter(Boolean));
@@ -226,14 +190,15 @@ function parseHash() {
   return {name: name || 'overview', param: rest.length ? decodeURIComponent(rest.join('/')) : null};
 }
 
-const VIEWS = () => ({overview: viewOverview, score: viewScore, pl: viewPL, analysis: viewAnalysis, fx: viewFX, bs: viewBS, cf: viewCF, checks: viewChecks, reports: viewReports, review: viewReview, data: viewData, users: viewUsers, account: viewAccount});
+const VIEWS = () => ({overview: viewOverview, score: viewScore, pl: viewPL, analysis: viewAnalysis, fx: viewFX, bs: viewBS, cf: viewCF, checks: viewChecks, reports: viewReports, review: viewReview, data: viewData});
 function route() {
   if (!S.user || !$('view')) return;
   let {name, param} = parseHash();
-  if (!VIEWS()[name] || (name === 'users' && !can('users'))) { location.hash = '#/overview'; return; }
+  if (!VIEWS()[name]) { location.hash = '#/overview'; return; }
   closeDrawer();
   renderNav(); renderTopbar();
-  const needsData = !['data', 'users', 'account'].includes(name);
+  if (AI.open && !AI.msgs.length && !AI.busy) aiRender();
+  const needsData = name !== 'data';
   const host = $('view');
   if (needsData && S.error) { host.replaceChildren(errorBox(S.error, analyze)); return; }
   if (needsData && !S.res) { host.replaceChildren(loadingBox('Analysing…')); return; }
@@ -564,7 +529,6 @@ async function downloadMis(btn) {
   btn.disabled = true;
   try {
     const r = await fetch('/api/insights/report/mis', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(analysisInput())});
-    if (r.status === 401) { S.user = null; renderLogin('Your session ended. Please sign in again.'); return; }
     if (!r.ok) throw new Error((await r.json()).detail || 'HTTP ' + r.status);
     const a = el('a', {href: URL.createObjectURL(await r.blob()), download: (S.ws.active_id || 'mis') + '-mis-report.xlsx'}); document.body.append(a); a.click(); a.remove();
   } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
@@ -573,7 +537,6 @@ async function downloadPack(btn) {
   btn.disabled = true;
   try {
     const r = await fetch('/api/insights/report/mis-pack', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({dataset_id: S.ws.active_id})});
-    if (r.status === 401) { S.user = null; renderLogin('Your session ended. Please sign in again.'); return; }
     if (!r.ok) throw new Error((await r.json()).detail || 'HTTP ' + r.status);
     const a = el('a', {href: URL.createObjectURL(await r.blob()), download: (S.ws.active_id || 'mis') + '-mis-pack.xlsx'}); document.body.append(a); a.click(); a.remove();
   } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
@@ -776,7 +739,7 @@ function viewReports() {
 function viewReview() {
   const s = S.review, c = S.res.checks, comment = el('input', {type: 'text', placeholder: 'Comment (required to reject, reopen, or approve with warnings)', maxlength: 300, class: 'grow'});
   const act = (a, text, cls, perm) => el('button', {class: 'btn ' + cls, disabled: !s.can[a] || !can(perm) || (a === 'approve' && !c.gate_open),
-    title: !can(perm) ? `Your role (${S.user.role}) cannot do this.` : a === 'approve' && !c.gate_open ? 'A critical check is failing: see Checks' : !s.can[a] ? 'Not available in the current state' : '',
+    title: a === 'approve' && !c.gate_open ? 'A critical check is failing: see Checks' : !s.can[a] ? 'Not available in the current state' : '',
     onclick: async () => { try { S.review = await api(`/api/insights/review/${encodeURIComponent(reportId())}/${a}`, {method: 'POST', body: {comment: comment.value}}); toast(text + ': recorded.'); route(); }
       catch (e) { toast(e.message, true); } }}, text);
   const add = el('input', {type: 'text', placeholder: 'Add a comment to the discussion…', maxlength: 300, class: 'grow'});
@@ -789,7 +752,7 @@ function viewReview() {
         s.four_eyes === false ? pill('warn', 'same person prepared and approved') : null, s.four_eyes === true ? pill('pass', 'two people') : null),
       can('submit') || can('decide') ? el('div', {class: 'row', style: 'margin-bottom:8px'}, comment) : null,
       el('div', {class: 'row'}, act('submit', 'Submit for review', 'sec', 'submit'), act('approve', 'Approve', '', 'decide'), act('reject', 'Reject', 'danger', 'decide'), act('reopen', 'Reopen', 'sec', 'decide')),
-      el('p', {class: 'hint', style: 'margin-top:10px'}, `You are signed in as ${S.user.username} (${S.user.role}); decisions are recorded under your account in a tamper-evident log. An approval is dropped automatically if the data changes afterwards.`)),
+      el('p', {class: 'hint', style: 'margin-top:10px'}, `Decisions are recorded as "${S.user.username}" in a tamper-evident log. An approval is dropped automatically if the data changes afterwards. Because this app has one user, the same person can prepare and approve.`)),
     el('div', {class: 'card'}, el('h2', {}, 'Comments'), can('comment') ? el('div', {class: 'row', style: 'margin:8px 0'}, add, el('button', {class: 'btn small', onclick: send}, 'Add')) : null,
       s.comments.length ? el('ul', {class: 'audit'}, s.comments.map(x => el('li', {}, el('span', {class: 't'}, when(x.at)), el('span', {class: 's'}, x.author), el('span', {}, x.line ? el('b', {}, x.line + ': ') : null, x.text)))) : el('p', {class: 'muted'}, 'No comments yet.')),
     el('div', {class: 'card'}, el('h2', {}, 'Audit trail'),
@@ -834,7 +797,6 @@ function viewData() {
   const tabs = [['tb', 'Trial balance → MIS'], ['budget', 'Import budget (Excel)'], ['csv', 'Upload P&L CSV'], ['json', 'Paste JSON'], ['sample', 'Load sample']];
   const tabBar = el('div', {class: 'tabs', role: 'tablist'}, tabs.map(([k, t]) => el('button', {class: 'tab', role: 'tab', 'data-k': k, 'aria-selected': S.dataTab === k, onclick: () => { S.dataTab = k; tabBar.querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', b.dataset.k === k)); pane.replaceChildren(dataPane(k)); }}, t)));
   function dataPane(k) {
-    if (!editable) return el('p', {class: 'muted'}, `Your role (${S.user.role}) can view data but not change it.`);
     if (k === 'tb') return tbPane();
     if (k === 'csv') {
       const title = el('input', {type: 'text', placeholder: 'Name for this dataset', value: 'My report', maxlength: 100}), out = el('div', {style: 'margin-top:12px'});
@@ -1111,39 +1073,108 @@ function tbPane() {
   return host;
 }
 
-/* ============================== Users & account ============================== */
-function viewUsers() {
-  const host = el('div', {}, loadingBox());
-  const load = async () => {
-    let r; try { r = await api('/api/auth/users'); } catch (e) { host.replaceChildren(errorBox(e.message, load)); return; }
-    const u = el('input', {type: 'text', placeholder: 'username', maxlength: 40, autocomplete: 'off'}), p = el('input', {type: 'password', placeholder: 'password (8+ characters)', autocomplete: 'new-password'});
-    const role = el('select', {}, r.roles.map(x => el('option', {value: x, selected: x === 'viewer'}, x)));
-    const patch = async (name, body, okMsg) => { try { await api('/api/auth/users/' + encodeURIComponent(name), {method: 'PATCH', body}); toast(okMsg); await load(); } catch (e) { toast(e.message, true); await load(); } };
-    host.replaceChildren(
-      el('div', {class: 'card'}, el('h2', {}, 'Accounts'), el('p', {class: 'sub'}, 'Admins manage users. Approvers sign reports off, preparers edit data and submit, viewers only read.'),
-        el('div', {class: 'tablewrap'}, el('table', {}, el('thead', {}, el('tr', {}, ['User', 'Role', 'Status', 'Created', ''].map(h => el('th', {}, h)))),
-          el('tbody', {}, r.users.map(x => { const me = x.username.toLowerCase() === S.user.username.toLowerCase();
-            return el('tr', {}, el('td', {}, x.username, me ? el('span', {class: 'hint'}, '  (you)') : null),
-              el('td', {}, el('select', {'aria-label': 'Role of ' + x.username, disabled: me, onchange: e => patch(x.username, {role: e.target.value}, 'Role updated; they were signed out.')}, r.roles.map(o => el('option', {value: o, selected: o === x.role}, o)))),
-              el('td', {}, pill(x.disabled ? 'disabled' : 'active')), el('td', {}, when(x.created_at)),
-              el('td', {}, el('div', {class: 'row'}, !me ? el('button', {class: 'btn small sec', onclick: () => patch(x.username, {disabled: !x.disabled}, x.disabled ? 'Account enabled.' : 'Account disabled.')}, x.disabled ? 'Enable' : 'Disable') : null,
-                el('button', {class: 'btn small sec', onclick: async () => { const pw = await dialog('Reset password', `New password for ${x.username} (8+ characters). They will be signed out.`, {input: true, password: true, okLabel: 'Reset'}); if (pw) patch(x.username, {password: pw}, 'Password reset.'); }}, 'Reset password'),
-                !me ? el('button', {class: 'btn small danger', onclick: async () => { if (await dialog('Delete this account?', `${x.username} will no longer be able to sign in.`, {okLabel: 'Delete', danger: true})) { try { await api('/api/auth/users/' + encodeURIComponent(x.username), {method: 'DELETE'}); toast('Account deleted.'); await load(); } catch (e) { toast(e.message, true); } } }}, 'Delete') : null))); }))))),
-      el('div', {class: 'card'}, el('h2', {}, 'Add an account'), el('form', {class: 'row', style: 'margin-top:8px', onsubmit: async ev => { ev.preventDefault();
-          try { await api('/api/auth/users', {method: 'POST', body: {username: u.value, password: p.value, role: role.value}}); toast('Account created.'); await load(); } catch (e) { toast(e.message, true); } }},
-        u, p, role, el('button', {class: 'btn', type: 'submit'}, 'Create'))));
-  };
-  load(); return host;
+/* ============================== AI assistant (OpenRouter) ============================== */
+/* Off until the person switches it on in the sidebar. Then a small round icon sits bottom-right and opens a chat panel.
+   The server rebuilds the figures from the saved report and sends only that summary: the browser never sends numbers to the model. */
+const AI = {settings: null, open: false, msgs: [], busy: false};
+const AI_ICON = ['M4 5.5h16v10.5H10l-4.5 3.5V16H4z', 'M9 10.8h.01M12 10.8h.01M15 10.8h.01'];
+const AI_ASK = {overview: ['Summarize this report', 'What needs my attention?', 'Why is profit off budget?'], score: ['Explain this scorecard', 'Which measures are weak and why?'],
+                pl: ['Which lines drive the variance?', 'Summarize the P&L for me'], analysis: ['Explain the biggest drivers', 'What does run-rate tell me?'],
+                bs: ['Is the balance sheet healthy?', 'Explain the balance sheet'], cf: ['Explain the cash flow', 'Why did cash change?'], checks: ['What do the failing checks mean?', 'How do I fix them?'],
+                reports: ['Draft a short commentary', 'What should I tell the board?'], review: ['Can I approve this report?', 'What blocks sign-off?'], data: ['How do I upload a trial balance?', 'How do I import a budget?'],
+                fx: ['Explain volume vs exchange-rate effect']};
+
+async function aiLoad() {
+  try { AI.settings = await api('/api/insights/ai/settings', {quiet: true}); } catch (e) { AI.settings = null; }
+  aiRender();
+}
+async function aiSetEnabled(on) {
+  try { AI.settings = await api('/api/insights/ai/settings', {method: 'PUT', body: {enabled: on}}); }
+  catch (e) { toast(e.message, true); await aiLoad(); return; }              // e.g. the server has no OpenRouter key yet
+  AI.open = on; aiRender();
 }
 
-function viewAccount() {
-  const cur = el('input', {type: 'password', autocomplete: 'current-password', required: true}), n1 = el('input', {type: 'password', autocomplete: 'new-password', required: true, minlength: 8}), n2 = el('input', {type: 'password', autocomplete: 'new-password', required: true});
-  const form = el('form', {style: 'display:flex;flex-direction:column;gap:12px', onsubmit: async ev => { ev.preventDefault();
-    if (n1.value !== n2.value) { toast('The new passwords do not match.', true); return; }
-    try { await api('/api/auth/password', {method: 'POST', body: {current: cur.value, new: n1.value}}); toast('Password changed. Other devices were signed out.'); cur.value = n1.value = n2.value = ''; } catch (e) { toast(e.message, true); } }},
-    el('label', {class: 'f'}, 'Current password', cur), el('label', {class: 'f'}, 'New password (8+ characters)', n1), el('label', {class: 'f'}, 'Repeat the new password', n2),
-    el('div', {}, el('button', {class: 'btn', type: 'submit'}, 'Change password')));
-  return el('div', {class: 'card', style: 'max-width:480px'}, el('h2', {}, S.user.username), el('p', {class: 'sub'}, `Role: ${S.user.role}. You can: ${S.user.permissions.join(', ')}.`), form);
+/* the switch in the sidebar */
+function aiToggle() {
+  return el('div', {class: 'ai', id: 'ai-toggle'});
+}
+function aiRenderToggle() {
+  const host = $('ai-toggle'); if (!host) return;
+  const on = !!(AI.settings && AI.settings.enabled), known = !!AI.settings;
+  host.replaceChildren(
+    el('span', {class: 'aiico', 'aria-hidden': 'true'}, icon(AI_ICON)),
+    el('div', {class: 'aitxt label'}, el('b', {}, 'AI assistant'), el('span', {}, !known ? 'Unavailable' : on ? 'On' : AI.settings.configured ? 'Off' : 'Not set up')),
+    el('button', {class: 'sw', role: 'switch', 'aria-checked': on ? 'true' : 'false', 'aria-label': 'AI assistant', disabled: !known,
+      title: on ? 'Turn the AI assistant off' : 'Turn the AI assistant on', onclick: () => aiSetEnabled(!on)}, el('i', {})));
+}
+
+/* the round icon and the panel */
+function aiRender() {
+  aiRenderToggle();
+  const on = !!(AI.settings && AI.settings.enabled);
+  let fab = $('ai-fab'), panel = $('ai-panel');
+  if (!on) { if (fab) fab.remove(); if (panel) panel.remove(); return; }
+  if (!fab) { fab = el('button', {id: 'ai-fab', class: 'aifab no-print', title: 'Ask the AI assistant', 'aria-label': 'Open the AI assistant', onclick: () => { AI.open = !AI.open; aiRender(); }}, icon(AI_ICON)); document.body.append(fab); }
+  fab.setAttribute('aria-expanded', AI.open ? 'true' : 'false'); fab.classList.toggle('open', AI.open);
+  if (!AI.open) { if (panel) panel.remove(); return; }
+  const keep = panel && panel.querySelector('textarea') ? panel.querySelector('textarea').value : '';
+  if (panel) panel.remove();
+  panel = el('section', {id: 'ai-panel', class: 'aipanel no-print', role: 'dialog', 'aria-label': 'AI assistant'});
+  document.body.append(panel);
+  panel.replaceChildren(aiHeader(), aiChatView(keep));
+  const log = panel.querySelector('.ailog'); if (log) log.scrollTop = log.scrollHeight;
+  const box = panel.querySelector('textarea, input'); if (box && !AI.busy) box.focus();
+}
+function aiHeader() {
+  const btn = (t, label, fn, extra) => el('button', {class: 'aibtn' + (extra || ''), title: label, 'aria-label': label, onclick: fn}, t);
+  return el('header', {}, el('div', {}, el('b', {}, 'AI assistant'), el('span', {}, AI.settings ? AI.settings.model : '')),
+    el('span', {class: 'grow'}),
+    AI.msgs.length ? btn('Clear', 'Start a new conversation', () => { AI.msgs = []; aiRender(); }) : null,
+    btn('✕', 'Close', () => { AI.open = false; aiRender(); }));
+}
+function aiChatView(draft) {
+  const s = AI.settings || {};
+  const input = el('textarea', {rows: '2', placeholder: 'Ask about this report, a task in the app, or any finance question…', maxlength: 2000, 'aria-label': 'Your question'});
+  input.value = draft || '';
+  const send = text => aiSend(text);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(input.value); } });
+  const sug = AI_ASK[parseHash().name] || AI_ASK.overview;
+  const log = el('div', {class: 'ailog', 'aria-live': 'polite'},
+    !AI.msgs.length ? el('div', {class: 'aihello'}, el('b', {}, 'Hi, how can I help?'),
+      el('p', {}, 'I can summarize this report, explain a variance or check, walk you through a task in the app, or answer a finance question. Figures come from the report’s own calculations; I do not do the maths.'),
+      !s.configured ? el('div', {class: 'banner warn'}, 'The AI assistant is not set up on this server yet. The administrator needs to set OPENROUTER_API_KEY and OPENROUTER_MODEL and restart.') : null,
+      s.configured ? el('p', {class: 'hint'}, 'While it is on, your question and a text summary of this report are sent to OpenRouter. Switch it off in the sidebar to stop that.') : null,
+      el('div', {class: 'chips'}, sug.map(t => el('button', {class: 'chip', disabled: !s.configured, onclick: () => send(t)}, t)))) : null,
+    AI.msgs.map(m => el('div', {class: 'aimsg ' + m.role + (m.error ? ' err' : '')}, m.role === 'assistant' && !m.error ? aiFormat(m.content) : m.content)),
+    AI.busy ? el('div', {class: 'aimsg assistant'}, el('span', {class: 'dots'}, el('i'), el('i'), el('i'))) : null);
+  return el('div', {class: 'aichat'}, log, el('div', {class: 'aiin'}, input,
+    el('button', {class: 'btn', disabled: AI.busy || !s.configured, onclick: () => send(input.value), 'aria-label': 'Send'}, 'Send')));
+}
+/* a tiny, safe formatter: paragraphs, bullet lists and **bold**; everything is added as text nodes */
+function aiInline(text) {
+  return text.split(/(\*\*[^*]+\*\*)/g).filter(Boolean).map(p => /^\*\*[^*]+\*\*$/.test(p) ? el('b', {}, p.slice(2, -2)) : p);
+}
+function aiFormat(text) {
+  const out = []; let list = null;
+  for (const raw of String(text).split('\n')) {
+    const line = raw.trimEnd(), m = /^\s*(?:[-*•]|\d+[.)])\s+(.*)$/.exec(line);
+    if (m) { if (!list) { list = el('ul', {}); out.push(list); } list.append(el('li', {}, aiInline(m[1]))); continue; }
+    list = null;
+    if (line.trim()) out.push(el('p', {}, aiInline(line.replace(/^#+\s*/, ''))));
+  }
+  return out;
+}
+async function aiSend(text) {
+  text = (text || '').trim(); if (!text || AI.busy) return;
+  AI.msgs.push({role: 'user', content: text}); AI.busy = true; aiRender();
+  try {
+    const r = await api('/api/insights/ai/chat', {method: 'POST', body: {messages: AI.msgs.filter(m => !m.error).map(m => ({role: m.role, content: m.content})), period: S.period, page: parseHash().name}});
+    AI.msgs.push({role: 'assistant', content: r.reply});
+  } catch (e) {
+    AI.msgs.push({role: 'assistant', content: e.message, error: true});
+    if (e.status === 403 || e.status === 400) await aiLoad();                  // switched off elsewhere, or no key: bring the sidebar up to date
+  }
+  AI.busy = false; aiRender();
 }
 
 /* ============================== start ============================== */

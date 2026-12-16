@@ -1,15 +1,15 @@
-"""HTTP API and single-page app for budget analysis, reliability checks, MIS export, review/sign-off and user management.
+"""HTTP API and single-page app for budget analysis, reliability checks, MIS export, review/sign-off and the AI assistant.
 
 Mounted by ``web/app.py`` (page at ``/insights``) and kept in its own router so it has no dependency on ``yoraito_core``.
 
-Security model (modelled on reedai's login):
+This is a **single-user, local** app: there is no sign-in, no account list and no roles (see ``auth.py``); every request is the
+one local user. Because nothing asks for a password, the server listens on 127.0.0.1 by default, and:
 
-* every ``/api/insights`` and user-management endpoint needs a session, sent as an ``HttpOnly`` ``SameSite=Lax`` cookie that
-  holds only a random token (the role is looked up server-side on each request, so changes and revocation take effect at once);
-* role-based permissions (see ``auth.py``): viewers read, preparers edit data and submit, approvers decide, admins manage users;
-* state-changing requests are refused when a browser ``Origin`` header names a different host (cross-site request forgery);
-* repeated failed sign-ins lock that user/client pair out for five minutes;
-* the person acting on a review is always the signed-in user, never a typed name.
+* state-changing requests are refused when a browser ``Origin`` header names a different host (so a web page on another site
+  cannot make your browser change your data);
+* the person acting on a review is always the local user, never a typed name;
+* the AI assistant is off until the user switches it on, only ever sees figures the code already computed, and its API key is the
+  server's (``OPENROUTER_API_KEY``): users never type it and it is never sent to the browser.
 
 Every number is computed by deterministic ``Decimal`` code; amounts leave this API as strings so no precision is lost.
 """
@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from yoraito_reporting import adjustments, analysis, auth, budget, cashflow, checks, executive_summary, health, mis_pack, mis_report, revenue_fx, tally_tb, tb_mapping, trial_balance
+from yoraito_reporting import adjustments, analysis, assistant, auth, budget, cashflow, checks, executive_summary, health, mis_pack, mis_report, revenue_fx, tally_tb, tb_mapping, trial_balance
 from yoraito_reporting.datasets import DatasetError, DatasetStore
 from yoraito_reporting.events import EventLog
 from yoraito_reporting.review import ReviewError, ReviewStore, data_hash
@@ -38,7 +38,6 @@ router = APIRouter()
 _static = Path(__file__).parent / "static" / "insights"
 _RID = re.compile(r"^[\w.:\-]{1,128}$")
 _XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-COOKIE = "yoraito_session"
 MAX_UPLOAD = 20 * 1024 * 1024
 _SAFE = ("GET", "HEAD", "OPTIONS")
 
@@ -58,10 +57,6 @@ def data_folder() -> Path:
             root = Path.home() / ".yoraito" / "reporting"
     root.mkdir(parents=True, exist_ok=True)
     return root
-
-
-def _auth() -> auth.Auth:
-    return auth.get_auth(data_folder())
 
 
 _singletons: dict[tuple, Any] = {}
@@ -87,7 +82,12 @@ def _mapping_store() -> tb_mapping.MappingStore:
 
 
 def _review_store() -> ReviewStore:
-    return _shared("review", lambda: ReviewStore(EventLog(data_folder() / "reviews.jsonl")))
+    # one local user prepares and approves, so the "a second person must approve" rule cannot apply here
+    return _shared("review", lambda: ReviewStore(EventLog(data_folder() / "reviews.jsonl"), four_eyes_required=False))
+
+
+def _ai_settings() -> assistant.AiSettings:
+    return _shared("ai", lambda: assistant.AiSettings(data_folder()))
 
 
 def _check_unchanged(rec: dict, expected: str | None) -> None:
@@ -112,28 +112,12 @@ def _check_origin(request: Request) -> None:
 
 
 def require(permission: str = "view"):
+    """Every request is the one local user. Only the cross-site check remains for requests that change something."""
     def dependency(request: Request) -> dict:
-        try:
-            user = _auth().sessions.resolve(request.cookies.get(COOKIE))
-        except auth.AuthError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from None
-        if not user:
-            raise HTTPException(status_code=401, detail="Sign in to continue.")
         if request.method not in _SAFE:
             _check_origin(request)
-        if not auth.can(user["role"], permission):
-            raise HTTPException(status_code=403, detail=f"Your role ({user['role']}) is not allowed to do this.")
-        return user
+        return auth.local_user()
     return dependency
-
-
-def _set_session(resp: Response, request: Request, token: str) -> None:
-    resp.set_cookie(COOKIE, token, max_age=auth.SESSION_TTL, httponly=True, samesite="lax", secure=request.url.scheme == "https", path="/")
-
-
-def _me(user: dict | None, configured: bool) -> dict:
-    return {"configured": configured, "authenticated": bool(user),
-            "user": {"username": user["username"], "role": user["role"], "permissions": auth.permissions_for(user["role"])} if user else None}
 
 
 # -- sample data --------------------------------------------------------------------------------------------------
@@ -180,128 +164,9 @@ def demo_data(broken: bool = False) -> dict:
 # -- sign-in ------------------------------------------------------------------------------------------------------
 
 @router.get("/api/auth/me")
-def api_me(request: Request):
-    """Who is signed in, and whether any account exists at all (the login page needs both)."""
-    a = _auth()
-    try:
-        return _json(_me(a.sessions.resolve(request.cookies.get(COOKIE)), a.users.configured()))
-    except auth.AuthError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from None
-
-
-@router.post("/api/auth/setup")
-def api_setup(request: Request, body: dict):
-    """Create the first admin account. Only from this computer, and only while no account exists.
-
-    The login page deliberately has no "first visitor becomes admin" rule for a shared or exposed server. The desktop
-    app and a normal local install are different: there is exactly one person at the keyboard and no other way to create
-    the first account. The route is still refused once any account exists.
-    """
-    _check_origin(request)
-    host = request.client.host if request.client else ""
-    if host not in ("127.0.0.1", "::1", "localhost", "testclient"):
-        raise HTTPException(status_code=403, detail="The first account can only be created from this computer.")
-    a = _auth()
-    try:
-        if a.users.configured():
-            raise HTTPException(status_code=409, detail="An account already exists. Sign in instead.")
-        user = a.users.create(str(body.get("username", "admin")).strip() or "admin",
-                              str(body.get("password", "")), "admin")
-    except auth.AuthError as exc:
-        raise _bad(exc, 422) from None
-    resp = _json(_me(user, True))
-    _set_session(resp, request, a.sessions.create(user["username"]))
-    return resp
-
-
-@router.post("/api/auth/login")
-def api_login(request: Request, body: dict):
-    _check_origin(request)
-    a = _auth()
-    username = str(body.get("username", "")).strip()
-    password = str(body.get("password", ""))
-    try:
-        configured = a.users.configured()
-    except auth.AuthError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from None
-    if not configured:
-        raise HTTPException(status_code=503, detail="No account is set up yet. Start the server with YORAITO_ADMIN_PASSWORD set, "
-                                                    "or run: python -m yoraito_reporting.auth create-user NAME --role admin")
-    key, ukey = f"{request.client.host if request.client else '?'}|{username.lower()}", username.lower()
-    wait = a.throttle.try_acquire(key) or a.user_throttle.try_acquire(ukey)     # count the attempt BEFORE the slow password check, atomically:
-    if wait:                                                                    # parallel guesses cannot all slip past a lockout updated afterwards
-        raise HTTPException(status_code=429, detail=f"Too many failed attempts. Try again in {wait} seconds.", headers={"Retry-After": str(wait)})
-    user = a.users.authenticate(username, password)
-    if not user:
-        raise HTTPException(status_code=401, detail="Wrong username or password.")     # the same message whichever was wrong
-    a.throttle.clear(key)
-    a.user_throttle.clear(ukey)
-    resp = _json(_me(user, True))                         # the cookie must be set on the response we actually return
-    _set_session(resp, request, a.sessions.create(user["username"]))
-    return resp
-
-
-@router.post("/api/auth/logout")
-def api_logout(request: Request):
-    _check_origin(request)
-    _auth().sessions.revoke(request.cookies.get(COOKIE))
-    resp = _json({"ok": True})
-    resp.delete_cookie(COOKIE, path="/")
-    return resp
-
-
-@router.post("/api/auth/password")
-def api_change_password(request: Request, body: dict, user: dict = Depends(require("view"))):
-    a = _auth()
-    if not a.users.authenticate(user["username"], str(body.get("current", ""))):
-        raise HTTPException(status_code=400, detail="Your current password is not right.")
-    try:
-        a.users.update(user["username"], password=str(body.get("new", "")))
-    except auth.AuthError as exc:
-        raise _bad(exc, 400) from None
-    a.sessions.revoke_user(user["username"])                       # every other device is signed out; this one gets a fresh session
-    resp = _json({"ok": True})
-    _set_session(resp, request, a.sessions.create(user["username"]))
-    return resp
-
-
-@router.get("/api/auth/users")
-def api_users(user: dict = Depends(require("users"))):
-    return _json({"users": _auth().users.list(), "roles": auth.ROLES})
-
-
-@router.post("/api/auth/users")
-def api_create_user(body: dict, user: dict = Depends(require("users"))):
-    try:
-        return _json(_auth().users.create(body.get("username", ""), str(body.get("password", "")), body.get("role", "viewer")), 201)
-    except auth.AuthError as exc:
-        raise _bad(exc, 400) from None
-
-
-@router.patch("/api/auth/users/{username}")
-def api_update_user(username: str, body: dict, user: dict = Depends(require("users"))):
-    a = _auth()
-    if username.lower() == user["username"].lower() and (body.get("disabled") or body.get("role", "admin") != "admin"):
-        raise HTTPException(status_code=400, detail="You cannot disable or demote your own account.")
-    try:
-        res = a.users.update(username, role=body.get("role"), disabled=body.get("disabled"), password=body.get("password"))
-    except auth.AuthError as exc:
-        raise _bad(exc, 400) from None
-    if body.get("role") or body.get("disabled") or body.get("password"):
-        a.sessions.revoke_user(username)
-    return _json(res)
-
-
-@router.delete("/api/auth/users/{username}")
-def api_delete_user(username: str, user: dict = Depends(require("users"))):
-    if username.lower() == user["username"].lower():
-        raise HTTPException(status_code=400, detail="You cannot delete your own account.")
-    try:
-        _auth().users.delete(username)
-    except auth.AuthError as exc:
-        raise _bad(exc, 400) from None
-    _auth().sessions.revoke_user(username)
-    return {"ok": True}
+def api_me():
+    """Who is using the app: always the one local user (kept so the page has one place to learn its name)."""
+    return _json({"authenticated": True, "user": auth.local_user()})
 
 
 # -- analysis -----------------------------------------------------------------------------------------------------
@@ -433,7 +298,7 @@ def api_workspace(user: dict = Depends(require("view"))):
     store = _datasets()
     active = store.ensure_seeded(demo_data)
     rec = store.get(active)
-    return _json({"user": _me(user, True)["user"], "datasets": store.list(), "active_id": active, "title": rec["title"],
+    return _json({"user": user, "datasets": store.list(), "active_id": active, "title": rec["title"],
                   "demo": rec.get("demo", False), "updated_at": rec.get("updated_at"), "data": rec["data"]})
 
 
@@ -818,7 +683,51 @@ def api_review_act(report_id: str, action: str, request: Request, body: dict):
     return _json(res)
 
 
-# -- the app itself (public: it has to load to show the sign-in screen; every API above needs a session) ------------
+# -- AI assistant (OpenRouter) ---------------------------------------------------------------------------------------
+
+@router.get("/api/insights/ai/settings")
+def api_ai_settings(user: dict = Depends(require("view"))):
+    return _json(_ai_settings().public())
+
+
+@router.put("/api/insights/ai/settings")
+def api_ai_settings_save(body: dict, user: dict = Depends(require("edit"))):
+    """Switch the assistant on or off. The key and model are the server's (environment / .env), never set from the browser."""
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        raise HTTPException(status_code=422, detail="'enabled' must be true or false.")
+    if enabled and not (_ai_settings().api_key() and _ai_settings().model()):
+        raise HTTPException(status_code=409, detail="The AI assistant is not set up on this server yet: the administrator needs to set OPENROUTER_API_KEY and OPENROUTER_MODEL (for example in a .env file) and restart.")
+    return _json(_ai_settings().update(enabled=enabled))
+
+
+@router.post("/api/insights/ai/chat")
+def api_ai_chat(body: dict, user: dict = Depends(require("view"))):
+    """Answer one chat turn. The figures the model sees are recomputed here from the saved dataset, never taken from the browser."""
+    settings = _ai_settings()
+    if not settings.enabled():                                  # check before doing any work or reading any figures
+        raise HTTPException(status_code=403, detail="The AI assistant is switched off. Turn it on in the sidebar.")
+    store = _datasets()
+    rec = store.get(store.ensure_seeded(demo_data))
+    data = copy.deepcopy(rec["data"])
+    months = data.get("months") or []
+    period = [m for m in (body.get("period") or []) if isinstance(m, str) and m in months]
+    if period:
+        data["period_months"] = period
+    try:
+        result = run_analysis(data)
+    except (ValueError, KeyError, TypeError):
+        result = None                                           # still answer "how do I ..." questions when the figures cannot be computed
+    context = assistant.build_context(result, title=str(rec.get("title") or ""), page=str(body.get("page") or "")[:40], period=period,
+                                      currency=str(data.get("symbol") or ""))
+    try:
+        reply = assistant.chat(settings, body.get("messages"), context)
+    except assistant.AssistantError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    return _json({"reply": reply, "model": settings.model()})
+
+
+# -- the app itself (the page and its scripts are static; every API above goes through the cross-site check) ----------
 
 def _asset(name: str, media: str) -> Response:
     path = _static / name

@@ -1,4 +1,4 @@
-"""Saved report datasets: what the app opens on after sign-in.
+"""Saved report datasets: what the app opens on.
 
 Each dataset is one report's data (lines, optional trial balance, balance sheet, FX lines ...) saved as a JSON file so the app
 is never an empty page: the first start seeds a sample dataset, and people can save their own, switch between them and delete
@@ -14,7 +14,7 @@ import os
 import re
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -87,9 +87,17 @@ class DatasetStore:
         with self._lock:
             path = self._path(dataset_id)
             previous = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            prev = previous.get("updated_at") or ""
+            if prev and stamp <= prev:          # same clock tick (Windows) still gets a strictly newer stamp
+                try:
+                    stamp = (datetime.strptime(prev, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+                             + timedelta(microseconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                except ValueError:
+                    pass
             record = {"id": dataset_id, "title": (title or data.get("title") or previous.get("title") or dataset_id)[:120],
                       "demo": bool(demo),          # only the seeded sample is "demo"; saving over it makes it the user's own
-                      "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "data": data}
+                      "updated_at": stamp, "data": data}
             self._write(path, record)
             return record
 

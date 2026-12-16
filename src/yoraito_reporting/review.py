@@ -10,7 +10,8 @@ Rules, enforced here and not in the UI:
 * **Critical gate**: a report cannot be approved while a critical reliability check fails (``checks.run_battery``).
 * **Acknowledged warnings**: approving with warnings or non-critical failures needs a comment saying why.
 * **Reasons for negative decisions**: rejecting or reopening needs a comment.
-* **Four eyes**: a report is approved only after it was submitted, and never by the person who submitted it.
+* **Four eyes** (on by default; the single-user app turns it off): a report is approved only after it was submitted, and never by
+  the person who submitted it.
 * **Approval does not outlive the numbers**: a decision records a hash of the data it was about; if the data later
   differs, the report shows as ``pending`` again with the reason, so a stale approval can never be read as current.
 
@@ -43,8 +44,9 @@ def _clean(value: str | None, limit: int) -> str:
 
 
 class ReviewStore:
-    def __init__(self, log: EventLog) -> None:
+    def __init__(self, log: EventLog, four_eyes_required: bool = True) -> None:
         self.log = log
+        self.four_eyes_required = four_eyes_required      # False for the single-user app, where one person prepares and approves
 
     # -- reading ---------------------------------------------------------------------------------------------
 
@@ -113,7 +115,7 @@ class ReviewStore:
         elif action == "approve":
             if current != "submitted":
                 raise ReviewError(f"Cannot approve: the report must be submitted for review first (it is {current}).")
-            if (st0.get("prepared_by") or "").strip().lower() == actor.strip().lower():
+            if self.four_eyes_required and (st0.get("prepared_by") or "").strip().lower() == actor.strip().lower():
                 raise ReviewError("The person who prepared this report cannot also approve it: ask a second person to review it.")
             if checks is None or not checks.get("has_data"):
                 raise ReviewError("Cannot approve without checks: send the report data so the reliability checks can run.")

@@ -1,7 +1,7 @@
-"""The insights HTTP API and app: sign-in, roles, saved datasets, analysis, budget import and review.
+"""The insights HTTP API and app: the single local user, saved datasets, analysis, budget import and review.
 
 Runs on a minimal FastAPI app so it needs nothing outside this repo. Every test has its own data folder (see conftest), so
-its own accounts, sessions and datasets.
+its own datasets and review log. There is no sign-in: every request is the one local user.
 """
 
 import io
@@ -11,105 +11,62 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
 
-from yoraito_reporting import auth
 from yoraito_reporting.web.insights import router
 
 app = FastAPI()
 app.include_router(router)
-PASSWORD = "correct-horse-battery"
 
 
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
-    monkeypatch.setattr(auth, "ITERATIONS", 1000)
-    monkeypatch.setenv("YORAITO_ADMIN_PASSWORD", PASSWORD)
-
-
-def login(username="admin", password=PASSWORD):
-    c = TestClient(app)
-    r = c.post("/api/auth/login", json={"username": username, "password": password})
-    assert r.status_code == 200, r.text
-    return c
+    monkeypatch.delenv("YORAITO_USER", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_MODEL", raising=False)
 
 
 @pytest.fixture
 def client():
-    return login()
+    return TestClient(app)
 
 
 @pytest.fixture
 def team(client):
-    """An admin client plus one signed-in client per role."""
-    out = {"admin": client}
-    for role, name in (("preparer", "asha"), ("approver", "ben"), ("viewer", "vic")):
-        assert client.post("/api/auth/users", json={"username": name, "password": "long-enough-pw", "role": role}).status_code == 201
-        out[role] = login(name, "long-enough-pw")
-    return out
+    """Older tests were written for several signed-in roles. There is one local user now, so every role is the same client."""
+    return {role: client for role in ("admin", "preparer", "approver", "viewer")}
 
 
 def demo(c, broken=False):
     return c.get("/api/insights/demo", params={"broken": broken}).json()
 
 
-# -- sign-in -----------------------------------------------------------------------------------------------------
+# -- the single local user ----------------------------------------------------------------------------------------
 
-def test_login_sets_a_hardened_session_cookie_and_me_reports_it():
+def test_there_is_no_sign_in_and_me_reports_the_local_user():
     c = TestClient(app)
-    assert c.get("/api/auth/me").json() == {"configured": True, "authenticated": False, "user": None}
-    r = c.post("/api/auth/login", json={"username": "admin", "password": PASSWORD})
-    assert r.status_code == 200 and r.json()["user"]["role"] == "admin" and "users" in r.json()["user"]["permissions"]
-    cookie = r.headers["set-cookie"].lower()
-    assert "httponly" in cookie and "samesite=lax" in cookie and "yoraito_session=" in cookie and "path=/" in cookie
-    assert PASSWORD not in r.text and "hash" not in r.text
-    assert c.get("/api/auth/me").json()["user"]["username"] == "admin"
+    me = c.get("/api/auth/me").json()
+    assert me["authenticated"] is True and me["user"]["username"] == "me" and "decide" in me["user"]["permissions"]
+    assert c.post("/api/auth/login", json={"username": "admin", "password": "x"}).status_code in (404, 405)     # the endpoints are gone
+    assert c.get("/api/auth/users").status_code == 404
 
 
-def test_wrong_username_and_wrong_password_look_identical():
-    c = TestClient(app)
-    a = c.post("/api/auth/login", json={"username": "admin", "password": "nope-nope-nope"})
-    b = c.post("/api/auth/login", json={"username": "nobody", "password": "nope-nope-nope"})
-    assert a.status_code == b.status_code == 401 and a.json() == b.json() == {"detail": "Wrong username or password."}
+def test_the_local_user_name_can_be_set_for_the_review_log(monkeypatch):
+    monkeypatch.setenv("YORAITO_USER", "Asha")
+    assert TestClient(app).get("/api/auth/me").json()["user"]["username"] == "Asha"
 
 
-def test_repeated_failures_lock_the_pair_out_but_not_other_users():
-    c = TestClient(app)
-    for _ in range(5):
-        assert c.post("/api/auth/login", json={"username": "admin", "password": "wrong-wrong"}).status_code == 401
-    r = c.post("/api/auth/login", json={"username": "admin", "password": PASSWORD})          # even the right password is refused now
-    assert r.status_code == 429 and int(r.headers["retry-after"]) > 0 and "Too many failed attempts" in r.json()["detail"]
-    assert c.post("/api/auth/login", json={"username": "someone-else", "password": "x"}).status_code == 401      # different pair: not locked
+def test_every_endpoint_works_without_a_session(client):
+    assert client.get("/api/insights/workspace").status_code == 200
+    assert client.get("/api/insights/demo").status_code == 200
+    assert client.post("/api/insights/analyze", json=demo(client)).status_code == 200
+    assert client.get("/api/insights/review/sample:Aug-26").status_code == 200
 
 
-def test_nobody_can_sign_in_until_an_account_exists(monkeypatch):
-    monkeypatch.delenv("YORAITO_ADMIN_PASSWORD")
-    c = TestClient(app)
-    assert c.get("/api/auth/me").json()["configured"] is False
-    r = c.post("/api/auth/login", json={"username": "admin", "password": "whatever-pw"})
-    assert r.status_code == 503 and "YORAITO_ADMIN_PASSWORD" in r.json()["detail"]
-
-
-def test_logout_revokes_the_session_even_if_the_cookie_is_replayed(client):
-    token = client.cookies.get("yoraito_session")
-    assert client.post("/api/auth/logout").status_code == 200
-    replay = TestClient(app)
-    replay.cookies.set("yoraito_session", token)
-    assert replay.get("/api/insights/workspace").status_code == 401 and replay.get("/api/auth/me").json()["authenticated"] is False
-
-
-@pytest.mark.parametrize("method, path", [("get", "/api/insights/workspace"), ("get", "/api/insights/demo"), ("post", "/api/insights/analyze"),
-                                          ("post", "/api/insights/report/mis"), ("get", "/api/insights/datasets/sample"), ("post", "/api/insights/datasets"),
-                                          ("post", "/api/insights/budget/apply"), ("get", "/api/insights/review/x"), ("post", "/api/insights/review/x/submit"),
-                                          ("post", "/api/insights/review/x/comment"), ("get", "/api/auth/users"), ("post", "/api/auth/password")])
-def test_every_data_endpoint_needs_a_session(method, path):
-    r = getattr(TestClient(app), method)(path, **({"json": {}} if method == "post" else {}))
-    assert r.status_code == 401 and r.json()["detail"] == "Sign in to continue."
-
-
-def test_the_app_shell_is_public_so_the_login_screen_can_load():
-    c = TestClient(app)
+def test_the_app_shell_loads(client):
     for path, media in (("/insights", "text/html"), ("/insights/app.js", "javascript"), ("/insights/app.css", "text/css")):
-        r = c.get(path)
+        r = client.get(path)
         assert r.status_code == 200 and media in r.headers["content-type"] and r.headers["cache-control"] == "no-store"
+    page = client.get("/insights/app.js").text
+    assert "renderLogin" not in page and "/api/auth/login" not in page and "viewUsers" not in page      # the old screens are really gone
 
 
 def test_cross_site_requests_are_refused(client):
@@ -117,62 +74,14 @@ def test_cross_site_requests_are_refused(client):
     assert r.status_code == 403 and "Cross-site" in r.json()["detail"]
     same = client.post("/api/insights/analyze", json=demo(client), headers={"Origin": "http://testserver"})
     assert same.status_code == 200
-    assert client.post("/api/auth/login", json={"username": "admin", "password": PASSWORD}, headers={"Origin": "https://evil.example"}).status_code == 403
-
-
-# -- accounts ----------------------------------------------------------------------------------------------------
-
-def test_only_admins_manage_users(team):
-    for role in ("preparer", "approver", "viewer"):
-        assert team[role].get("/api/auth/users").status_code == 403
-        assert team[role].post("/api/auth/users", json={"username": "x" * 5, "password": "long-enough-pw", "role": "admin"}).status_code == 403
-    users = team["admin"].get("/api/auth/users").json()
-    assert {u["username"] for u in users["users"]} == {"admin", "asha", "ben", "vic"} and users["roles"] == list(auth.ROLES)
-    assert all("hash" not in u for u in users["users"])
-
-
-def test_user_management_validation_and_self_protection(client):
-    assert client.post("/api/auth/users", json={"username": "ab", "password": "long-enough-pw", "role": "viewer"}).status_code == 400
-    assert client.post("/api/auth/users", json={"username": "asha", "password": "short", "role": "viewer"}).status_code == 400
-    assert client.post("/api/auth/users", json={"username": "asha", "password": "long-enough-pw", "role": "viewer"}).status_code == 201
-    assert client.post("/api/auth/users", json={"username": "ASHA", "password": "long-enough-pw", "role": "viewer"}).status_code == 400
-    assert client.patch("/api/auth/users/admin", json={"disabled": True}).status_code == 400            # not your own account
-    assert client.patch("/api/auth/users/admin", json={"role": "viewer"}).status_code == 400
-    assert client.delete("/api/auth/users/admin").status_code == 400
-    assert client.patch("/api/auth/users/ghost", json={"role": "viewer"}).status_code == 400
-
-
-def test_changing_a_role_or_disabling_signs_that_user_out(team):
-    assert team["viewer"].get("/api/insights/workspace").status_code == 200
-    assert team["admin"].patch("/api/auth/users/vic", json={"role": "approver"}).status_code == 200
-    assert team["viewer"].get("/api/insights/workspace").status_code == 401                          # their session was revoked
-    again = login("vic", "long-enough-pw")
-    assert again.get("/api/auth/me").json()["user"]["role"] == "approver"
-    team["admin"].patch("/api/auth/users/vic", json={"disabled": True})
-    assert TestClient(app).post("/api/auth/login", json={"username": "vic", "password": "long-enough-pw"}).status_code == 401
-
-
-def test_deleting_a_user_signs_them_out_for_good(team):
-    assert team["admin"].delete("/api/auth/users/asha").status_code == 200
-    assert team["preparer"].get("/api/insights/workspace").status_code == 401
-    assert TestClient(app).post("/api/auth/login", json={"username": "asha", "password": "long-enough-pw"}).status_code == 401
-
-
-def test_changing_your_own_password(team):
-    c = team["preparer"]
-    assert c.post("/api/auth/password", json={"current": "wrong-wrong", "new": "brand-new-password"}).status_code == 400
-    assert c.post("/api/auth/password", json={"current": "long-enough-pw", "new": "short"}).status_code == 400
-    assert c.post("/api/auth/password", json={"current": "long-enough-pw", "new": "brand-new-password"}).status_code == 200
-    assert c.get("/api/insights/workspace").status_code == 200                                      # this device stays signed in
-    assert TestClient(app).post("/api/auth/login", json={"username": "asha", "password": "long-enough-pw"}).status_code == 401
-    login("asha", "brand-new-password")
+    assert client.put("/api/insights/ai/settings", json={"enabled": False}, headers={"Origin": "https://evil.example"}).status_code == 403
 
 
 # -- datasets ----------------------------------------------------------------------------------------------------
 
 def test_the_workspace_opens_on_the_seeded_sample(client):
     w = client.get("/api/insights/workspace").json()
-    assert w["active_id"] == "sample" and w["demo"] is True and w["user"]["username"] == "admin"
+    assert w["active_id"] == "sample" and w["demo"] is True and w["user"]["username"] == "me"
     assert [d["id"] for d in w["datasets"]] == ["sample"] and len(w["data"]["lines"]) == 14
 
 
@@ -200,16 +109,6 @@ def test_activate_and_delete_rules_over_http(client):
     assert client.delete("/api/insights/datasets/second").status_code == 200
     assert client.post("/api/insights/datasets/second/activate").status_code == 404
     assert client.get("/api/insights/datasets/..%2Fusers").status_code in (404, 422)
-
-
-def test_roles_decide_who_may_change_data(team):
-    good = {"lines": [{"line": "Sales", "section": "income", "actual": 100, "budget": 90}]}
-    assert team["preparer"].post("/api/insights/datasets", json={"title": "Asha's", "data": good}).status_code == 201
-    for role in ("approver", "viewer"):
-        assert team[role].post("/api/insights/datasets", json={"title": "No", "data": good}).status_code == 403
-        assert team[role].post("/api/insights/datasets/sample/activate").status_code == 403
-        assert team[role].get("/api/insights/workspace").status_code == 200                       # but everyone can read
-    assert team["viewer"].post("/api/insights/budget/apply", json={"rows": [], "lines": []}).status_code == 403
 
 
 # -- analysis ----------------------------------------------------------------------------------------------------
@@ -286,7 +185,6 @@ def test_budget_upload_proposes_matches_and_apply_fills_the_budget(team):
     lines = [{"line": "Product sales", "section": "income", "actual": 130000, "budget": 0}, {"line": "Salaries", "section": "expense", "actual": 53000, "budget": 0}]
     a = team["preparer"].post("/api/insights/budget/apply", json={"rows": out["rows"], "lines": lines, "confirmed": {"Product sales": "Product sales", "Salary": "Salaries"}, "months": ["Aug-26"]})
     assert [(l["line"], l["budget"]) for l in a.json()["lines"]] == [("Product sales", "120000"), ("Salaries", "52000")]
-    assert upload(team["viewer"], budget_book()).status_code == 403
 
 
 def test_budget_upload_rejects_bad_files_and_arguments(client):
@@ -315,32 +213,31 @@ def open_workspace(team):
     team["admin"].get("/api/insights/workspace")      # opens the app, which saves the sample dataset the reviews are about
 
 
-def test_review_flow_uses_the_signed_in_people_and_their_roles(team):
+def test_review_flow_records_the_local_user(team):
     open_workspace(team)
-    assert team["viewer"].get(f"/api/insights/review/{RID}").json()["status"] == "pending"
-    assert review(team["preparer"], "approve", comment="trying").status_code == 403                    # a preparer cannot decide
-    assert "must be submitted" in review(team["approver"], "approve", comment="too early").json()["detail"]
-    assert review(team["viewer"], "submit").status_code == 403
-    assert review(team["preparer"], "submit").json()["status"] == "submitted"
-    assert "warning" in review(team["approver"], "approve").json()["detail"]                           # the sample has warnings: a comment is required
-    ok = review(team["approver"], "approve", comment="Travel spike is the annual conference")
+    c = team["admin"]
+    assert c.get(f"/api/insights/review/{RID}").json()["status"] == "pending"
+    assert "must be submitted" in review(c, "approve", comment="too early").json()["detail"]
+    assert review(c, "submit").json()["status"] == "submitted"
+    assert "warning" in review(c, "approve").json()["detail"]                                           # the sample has warnings: a comment is required
+    ok = review(c, "approve", comment="Travel spike is the annual conference")
     s = ok.json()
-    assert ok.status_code == 200 and s["status"] == "approved" and s["prepared_by"] == "asha" and s["approved_by"] == "ben" and s["four_eyes"] is True
-    assert [a["actor"] for a in s["audit"]][:2] == ["ben", "asha"]                                      # the accounts, never typed names
+    assert ok.status_code == 200 and s["status"] == "approved" and s["prepared_by"] == "me" and s["approved_by"] == "me"
+    assert s["four_eyes"] is False                                                                       # honestly reported: one person did both
+    assert [a["actor"] for a in s["audit"]][:2] == ["me", "me"]
 
 
-def test_nobody_approves_their_own_submission_not_even_an_admin(team):
+def test_one_person_may_prepare_and_approve_because_there_is_only_one_user(team):
     open_workspace(team)
-    assert review(team["admin"], "submit").json()["prepared_by"] == "admin"
+    assert review(team["admin"], "submit").json()["prepared_by"] == "me"
     r = review(team["admin"], "approve", comment="looks fine to me")
-    assert r.status_code == 400 and "cannot also approve" in r.json()["detail"]
-    assert review(team["approver"], "approve", comment="reviewed").status_code == 200                  # a second person can
+    assert r.status_code == 200 and r.json()["status"] == "approved"
 
 
 def test_the_actor_cannot_be_forged_from_the_request(team):
     open_workspace(team)
     r = team["preparer"].post(f"/api/insights/review/{RID}/submit", json={"actor": "ben", "reviewer": "ben"})
-    assert r.json()["prepared_by"] == "asha"
+    assert r.json()["prepared_by"] == "me"
 
 
 def test_the_request_cannot_supply_the_data_that_is_being_approved(team):
@@ -348,8 +245,8 @@ def test_the_request_cannot_supply_the_data_that_is_being_approved(team):
     admin = team["admin"]
     assert admin.post("/api/insights/datasets", json={"title": "Bad books", "data": demo(admin, True)}).status_code == 201
     rid = "bad-books:Aug-26"
-    assert review(team["preparer"], "submit", rid).status_code == 200
-    r = review(team["approver"], "approve", rid, comment="please", data=demo(admin), lines=demo(admin)["lines"])    # a clean copy sent along
+    assert review(team["admin"], "submit", rid).status_code == 200
+    r = review(team["admin"], "approve", rid, comment="please", data=demo(admin), lines=demo(admin)["lines"])    # a clean copy sent along
     assert r.status_code == 400 and "critical check fails" in r.json()["detail"] and "Trial balance" in r.json()["detail"]
     assert team["admin"].get(f"/api/insights/review/{rid}").json()["status"] == "submitted"
 
@@ -390,20 +287,19 @@ def test_review_validation(team):
     assert review(team["admin"], "submit", "sample:Nov-26").status_code == 422                           # a month the dataset does not have
 
 
-def test_comments_are_attributed_to_the_commenter_and_viewers_cannot_comment(team):
+def test_comments_are_attributed_to_the_local_user(team):
     open_workspace(team)
     r = team["preparer"].post(f"/api/insights/review/{RID}/comment", json={"text": "Chased the invoice", "line": "Travel"})
     c = r.json()["comments"][0]
-    assert r.status_code == 200 and c["author"] == "asha" and c["line"] == "Travel" and r.json()["audit"][0]["action"] == "comment"
-    assert team["viewer"].post(f"/api/insights/review/{RID}/comment", json={"text": "hi"}).status_code == 403
+    assert r.status_code == 200 and c["author"] == "me" and c["line"] == "Travel" and r.json()["audit"][0]["action"] == "comment"
     assert team["preparer"].post(f"/api/insights/review/{RID}/comment", json={"text": "  "}).status_code == 400
 
 
 def test_the_app_files_are_wired_to_the_api():
     c = TestClient(app)
     js = c.get("/insights/app.js").text
-    for path in ("/api/auth/login", "/api/auth/me", "/api/insights/workspace", "/api/insights/analyze", "/api/insights/report/mis", "/api/insights/budget/upload",
-                 "/api/insights/review/", "/api/insights/datasets", "/api/auth/users", "/api/insights/tb/parse", "/api/insights/tb/build", "/api/insights/tb/sample",
+    for path in ("/api/auth/me", "/api/insights/ai/settings", "/api/insights/ai/chat", "/api/insights/workspace", "/api/insights/analyze", "/api/insights/report/mis", "/api/insights/budget/upload",
+                 "/api/insights/review/", "/api/insights/datasets", "/api/insights/tb/parse", "/api/insights/tb/build", "/api/insights/tb/sample",
                  "/api/insights/budget/apply-monthly"):
         assert path in js, path
     assert "innerHTML" not in js                                                                       # all text goes through textContent
