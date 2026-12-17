@@ -33,8 +33,8 @@ from .trial_balance import month_key
 
 MONEY = '#,##0.00;[Red]-#,##0.00'
 PCT = '0.0%;[Red]-0.0%'
-HEAD = PatternFill("solid", fgColor="E8EEFF")
-TOTAL = PatternFill("solid", fgColor="F3F4FA")
+HEAD = PatternFill("solid", fgColor="F1ECDF")      # Yoraito sand (was a cool blue tint)
+TOTAL = PatternFill("solid", fgColor="F4F0E6")
 BAD = PatternFill("solid", fgColor="FDE0E0")
 BOLD = Font(bold=True)
 TAXISH = re.compile(r"income tax|current tax|deferred tax(?! liabilit| asset)|tax expense|^tax$", re.IGNORECASE)

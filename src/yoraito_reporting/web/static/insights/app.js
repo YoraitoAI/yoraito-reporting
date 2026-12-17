@@ -1,5 +1,5 @@
 'use strict';
-/* yoraito-reporting: budget analysis app. No build step; all text is added as text nodes, never as raw HTML. */
+/* Yoraito Reporting: budget analysis app. No build step; all text is added as text nodes, never as raw HTML. */
 
 /* ============================== helpers ============================== */
 // The DOM prints null and false as the words "null" and "false". Optional parts of a page are written as `cond ? node : null`, so drop those here, once, for every call.
@@ -145,14 +145,15 @@ const TITLES = {overview: 'Overview', score: 'Business scorecard', pl: 'P&L: bud
                 reports: 'Reports', review: 'Review & sign-off', data: 'Data'};
 
 function renderShell() {
-  document.title = 'yoraito-reporting';
+  document.title = 'Yoraito Reporting';
   $('root').replaceChildren(el('div', {class: 'app' + (S.collapsed ? ' collapsed' : ''), id: 'app'},
-    el('aside', {class: 'side', 'aria-label': 'Main'}, el('div', {class: 'top'}, el('div', {class: 'brand'}, 'yoraito', el('span', {}, '·reporting')),
+    el('aside', {class: 'side', 'aria-label': 'Main'}, el('div', {class: 'top'}, el('a', {class: 'brand', href: '#/overview', 'aria-label': 'Yoraito Reporting: overview', style: 'text-decoration:none'},
+      el('img', {src: '/insights/brand/reporting-lockup-paper-transparent.svg', alt: 'Yoraito Reporting'})), el('img', {class: 'mark', src: '/insights/brand/mark-paper.svg', alt: 'Yoraito Reporting'}),
       el('button', {class: 'toggle', title: 'Collapse or expand the menu', 'aria-label': 'Collapse or expand the menu', onclick: () => { S.collapsed = !S.collapsed; store.set('collapsed', S.collapsed ? '1' : '0'); $('app').classList.toggle('collapsed', S.collapsed); }}, '‹')),
       el('div', {class: 'dataset', id: 'ds'}), el('nav', {class: 'nav', id: 'nav'}),
       aiToggle()),
     el('div', {class: 'main'}, el('header', {class: 'topbar', id: 'topbar'}), el('main', {id: 'view', tabindex: '-1'}),
-      el('div', {class: 'footer'}, el('span', {}, 'yoraito-reporting · all figures computed by code, never by AI')))));
+      el('div', {class: 'footer'}, el('span', {}, 'Yoraito Reporting · all figures computed by code, never by AI')))));
   window.removeEventListener('hashchange', route); window.addEventListener('hashchange', route);
   aiLoad();
 }
@@ -214,11 +215,11 @@ function barChart(items, {a = 'Actual', b = 'Budget', height = 190} = {}) {
   const vals = items.flatMap(i => [Number(i.a), Number(i.b)]), max = Math.max(0, ...vals), min = Math.min(0, ...vals), span = (max - min) || 1;
   const y = v => T + h - ((v - min) / span) * h, zero = y(0);
   for (const g of [min, (min + max) / 2, max]) root.append(svg('line', {x1: L, x2: W - R, y1: y(g), y2: y(g), stroke: '#e3e5f0'}), svg('text', {x: 2, y: y(g) + 3}, short(g)));
-  root.append(svg('line', {x1: L, x2: W - R, y1: zero, y2: zero, stroke: '#9aa0bd'}));
+  root.append(svg('line', {x1: L, x2: W - R, y1: zero, y2: zero, stroke: '#9a9484'}));
   const slot = w / items.length, bw = Math.min(34, slot / 2.6);
   items.forEach((it, i) => {
     const cx = L + slot * i + slot / 2;
-    for (const [off, v, fill, nm] of [[-bw / 2 - 1, Number(it.a), '#4361ee', a], [bw / 2 + 1, Number(it.b), '#c3c8e0', b]])
+    for (const [off, v, fill, nm] of [[-bw / 2 - 1, Number(it.a), '#26407f', a], [bw / 2 + 1, Number(it.b), '#d3cdbd', b]])
       root.append(svg('rect', {x: cx + off - bw / 2, y: Math.min(y(v), zero), width: bw, height: Math.max(1, Math.abs(y(v) - zero)), fill, rx: 2}, svg('title', {}, `${it.label}: ${nm} ${fmt(v)}`)));
     root.append(svg('text', {x: cx, y: H - 8, 'text-anchor': 'middle'}, it.label));
   });
@@ -261,7 +262,7 @@ function viewOverview() {
       kpi('Review', rev.status[0].toUpperCase() + rev.status.slice(1), rev.stale ? 'data changed since review' : rev.approved_by ? 'by ' + rev.approved_by : rev.prepared_by ? 'prepared by ' + rev.prepared_by : 'nobody has reviewed it', rev.status === 'approved' ? 'ok' : rev.status === 'rejected' ? 'bad' : '', '#/review')),
     el('div', {class: 'grid2'},
       el('div', {class: 'card'}, el('h2', {}, 'Net profit by month'), el('p', {class: 'sub'}, 'Actual against budget, from the monthly figures.'),
-        r.trend.length ? [barChart(r.trend.map(t => ({label: t.month, a: t.net_actual, b: t.net_budget}))), legend(['#4361ee', 'Actual'], ['#c3c8e0', 'Budget'])]
+        r.trend.length ? [barChart(r.trend.map(t => ({label: t.month, a: t.net_actual, b: t.net_budget}))), legend(['#26407f', 'Actual'], ['#d3cdbd', 'Budget'])]
           : stateBox('No monthly figures', 'Add per-month actual and budget on the Data page to see a trend.')),
       el('div', {class: 'card'}, el('h2', {}, 'What moved profit'), el('p', {class: 'sub'}, 'Lines ranked by their effect on profit. Click one to drill down.'), driverBars(b.drivers))),
     el('div', {class: 'grid2'},
@@ -324,7 +325,7 @@ function openLine(name) {
   document.body.append(el('div', {class: 'scrim', onclick: close}), el('aside', {class: 'drawer', role: 'dialog', 'aria-label': name},
     el('button', {class: 'x', 'aria-label': 'Close', onclick: close}, '×'), el('h2', {}, name), el('div', {class: 'row', style: 'margin:4px 0 14px'}, pill(r.status), el('span', {class: 'muted'}, `${label(r.section)}${r.group ? ' · ' + r.group : ''}`)),
     el('div', {class: 'kpis', style: 'grid-template-columns:repeat(2,1fr)'}, kpi('Budget', fmt(r.budget)), kpi('Actual', fmt(r.actual)), kpi('Variance', fmt(r.variance), pct(r.variance_pct), r.status), kpi('Effect on profit', fmt(r.profit_impact), Number(r.profit_impact) >= 0 ? 'helps profit' : 'hurts profit', Number(r.profit_impact) >= 0 ? 'favourable' : 'adverse')),
-    months.length ? el('div', {}, el('h3', {style: 'font-size:.95rem;margin-bottom:6px'}, 'Month by month'), barChart(months.map(m => ({label: m.month, a: m.actual, b: m.budget}))), legend(['#4361ee', 'Actual'], ['#c3c8e0', 'Budget']),
+    months.length ? el('div', {}, el('h3', {style: 'font-size:.95rem;margin-bottom:6px'}, 'Month by month'), barChart(months.map(m => ({label: m.month, a: m.actual, b: m.budget}))), legend(['#26407f', 'Actual'], ['#d3cdbd', 'Budget']),
       el('div', {class: 'tablewrap', style: 'margin-top:8px'}, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Month'), el('th', {class: 'num'}, 'Budget'), el('th', {class: 'num'}, 'Actual'), el('th', {class: 'num'}, 'Variance'))),
         el('tbody', {}, months.map(m => el('tr', {}, el('td', {}, m.month), el('td', {class: 'num'}, fmt(m.budget)), el('td', {class: 'num'}, fmt(m.actual)), el('td', {class: 'num'}, fmt(m.variance)))))))) : el('p', {class: 'muted'}, 'No monthly figures for this line.'),
     el('h3', {style: 'font-size:.95rem;margin:18px 0 6px'}, 'Comments'), thread,
@@ -389,8 +390,8 @@ function spark(values) {
   if (pts.length < 2) return null;
   const W = 120, H = 30, lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1])), x = i => 3 + i / (values.length - 1) * (W - 6), y = v => hi === lo ? H / 2 : H - 4 - (v - lo) / (hi - lo) * (H - 8);
   const root = svg('svg', {class: 'spark', viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'trend over the months'});
-  root.append(svg('polyline', {points: pts.map(p => x(p[0]) + ',' + y(p[1])).join(' '), fill: 'none', stroke: '#4361ee', 'stroke-width': 2, 'stroke-linejoin': 'round'}),
-    svg('circle', {cx: x(pts[pts.length - 1][0]), cy: y(pts[pts.length - 1][1]), r: 3, fill: '#4361ee'}));
+  root.append(svg('polyline', {points: pts.map(p => x(p[0]) + ',' + y(p[1])).join(' '), fill: 'none', stroke: '#26407f', 'stroke-width': 2, 'stroke-linejoin': 'round'}),
+    svg('circle', {cx: x(pts[pts.length - 1][0]), cy: y(pts[pts.length - 1][1]), r: 3, fill: '#26407f'}));
   return root;
 }
 
@@ -422,18 +423,18 @@ function viewScore() {
       chartCard('What changed profit', sc.previous_month ? `${sc.previous_month} profit to ${sc.month} profit, one step per kind of income or cost.` : 'Needs two months.',
         bridge && sc.bridge.length ? chartWaterfall(bridge) : stateBox('Nothing to compare yet', 'Add the next month’s trial balance to see what moved profit.')),
       chartCard('Margins over time', 'Gross, EBITDA and net profit as a share of revenue.', sc.months.length > 1 ? [chartBars({labels: sc.months, vf: pctF, series: [
-        ...(hasAny('gross_margin') ? [{name: 'Gross margin', kind: 'line', color: '#4361ee', values: sc.months.map((_, i) => num('gross_margin', i))}] : []),
+        ...(hasAny('gross_margin') ? [{name: 'Gross margin', kind: 'line', color: '#26407f', values: sc.months.map((_, i) => num('gross_margin', i))}] : []),
         {name: 'EBITDA margin', kind: 'line', color: '#0aa3c2', values: sc.months.map((_, i) => num('ebitda_margin', i))},
         {name: 'Net profit margin', kind: 'line', color: '#8e44ad', values: sc.months.map((_, i) => num('net_profit_margin', i))}]}),
-        legend(...[hasAny('gross_margin') ? ['#4361ee', 'Gross margin'] : null, ['#0aa3c2', 'EBITDA margin'], ['#8e44ad', 'Net profit margin']].filter(Boolean))] : stateBox('One month so far', 'A trend needs at least two months.'))),
+        legend(...[hasAny('gross_margin') ? ['#26407f', 'Gross margin'] : null, ['#0aa3c2', 'EBITDA margin'], ['#8e44ad', 'Net profit margin']].filter(Boolean))] : stateBox('One month so far', 'A trend needs at least two months.'))),
     el('div', {class: 'grid2'},
       chartCard('Cash and working capital', 'Cash and bank balance (bars) and working capital (line) at each month end.', sc.has_balance_sheet && hasAny('cash') ? [chartBars({labels: sc.months, series: [
-        {name: 'Cash and bank', color: '#4361ee', values: sc.months.map((_, i) => num('cash', i))}, {name: 'Working capital', kind: 'line', color: '#8e44ad', values: sc.months.map((_, i) => num('working_capital', i))}]}),
-        legend(['#4361ee', 'Cash and bank'], ['#8e44ad', 'Working capital'])] : stateBox('No balance sheets yet', 'Upload trial balances to see cash and working capital.')),
+        {name: 'Cash and bank', color: '#26407f', values: sc.months.map((_, i) => num('cash', i))}, {name: 'Working capital', kind: 'line', color: '#8e44ad', values: sc.months.map((_, i) => num('working_capital', i))}]}),
+        legend(['#26407f', 'Cash and bank'], ['#8e44ad', 'Working capital'])] : stateBox('No balance sheets yet', 'Upload trial balances to see cash and working capital.')),
       chartCard('Days to collect and pay', 'How long customers take to pay, how long you take to pay suppliers, and how long stock sits.', hasAny('dso') && sc.months.length > 1 ? [chartBars({labels: sc.months, vf: daysF, series: [
-        {name: 'Days to collect', kind: 'line', color: '#4361ee', values: sc.months.map((_, i) => num('dso', i))}, {name: 'Days to pay suppliers', kind: 'line', color: '#0aa3c2', values: sc.months.map((_, i) => num('dpo', i))},
+        {name: 'Days to collect', kind: 'line', color: '#26407f', values: sc.months.map((_, i) => num('dso', i))}, {name: 'Days to pay suppliers', kind: 'line', color: '#0aa3c2', values: sc.months.map((_, i) => num('dpo', i))},
         ...(hasAny('dio') ? [{name: 'Days of stock', kind: 'line', color: '#e67e22', values: sc.months.map((_, i) => num('dio', i))}] : [])]}),
-        legend(['#4361ee', 'Days to collect'], ['#0aa3c2', 'Days to pay suppliers'], ...(hasAny('dio') ? [['#e67e22', 'Days of stock']] : []))] : stateBox('Not enough data', 'Needs receivables and payables in at least two months of trial balances.'))),
+        legend(['#26407f', 'Days to collect'], ['#0aa3c2', 'Days to pay suppliers'], ...(hasAny('dio') ? [['#e67e22', 'Days of stock']] : []))] : stateBox('Not enough data', 'Needs receivables and payables in at least two months of trial balances.'))),
     el('div', {class: 'grid2'},
       chartCard('Where the money went', sc.month + ' costs by group.', exp.size ? chartDonut([...exp].map(([label, value]) => ({label, value}))) : stateBox('No costs this month', 'There are no expense amounts for this month.')),
       el('div', {class: 'card'}, el('h2', {}, 'How to read this'), el('p', {class: 'sub'}, 'A short guide for someone who is not an accountant.'),
@@ -513,7 +514,7 @@ function viewCF() {
       `Cash went from ${fmt(c.opening_cash)} (${c.previous_period}) to ${fmt(c.closing_cash)} (${c.period}), a change of ${signed(c.actual_change)}.` + (ok ? '' : ' That usually means a ledger is in the wrong section or group, or a month is missing between these two trial balances.')),
     el('div', {class: 'kpis'}, kpi('Operating', signed(c.operating), 'from running the business', Number(c.operating) >= 0 ? 'ok' : 'warn'), kpi('Investing', signed(c.investing), 'fixed assets bought or sold'), kpi('Financing', signed(c.financing), 'loans and equity'),
       kpi('Net change in cash', signed(c.net_change), 'as the statement explains it', Number(c.net_change) >= 0 ? 'ok' : 'warn')),
-    el('div', {class: 'grid2'}, chartCard('Cash bridge', `Opening cash to closing cash, ${c.previous_period} to ${c.period}.`, chartWaterfall(steps), legend(['#9aa0bd', 'Opening and closing cash'], ['#1e8e4a', 'Cash in'], ['#c0392b', 'Cash out'])),
+    el('div', {class: 'grid2'}, chartCard('Cash bridge', `Opening cash to closing cash, ${c.previous_period} to ${c.period}.`, chartWaterfall(steps), legend(['#9a9484', 'Opening and closing cash'], ['#1e8e4a', 'Cash in'], ['#c0392b', 'Cash out'])),
       el('div', {class: 'card'}, el('div', {class: 'row', style: 'margin-bottom:8px'}, el('h2', {class: 'grow'}, 'Cash flow statement'), exportBtn((S.ws.active_id || 'report') + '-cash-flow-' + c.period + '.csv',
         () => [['Section', 'Line', 'Amount'], ...c.rows.map(r => [r.section, r.label, r.amount]), ['total', 'Operating', c.operating], ['total', 'Investing', c.investing], ['total', 'Financing', c.financing], ['total', 'Net change', c.net_change],
           ['cash', 'Opening cash', c.opening_cash], ['cash', 'Closing cash', c.closing_cash], ['cash', 'Actual change in cash', c.actual_change], ['cash', 'Not explained', c.unexplained]])),
@@ -542,7 +543,7 @@ async function downloadPack(btn) {
   } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
 }
 /* ============================== charts ============================== */
-const PALETTE = ['#4361ee', '#8e44ad', '#0aa3c2', '#e67e22', '#34495e', '#e84393', '#7f8c8d', '#6c5ce7'];       // never green, amber or red: those only ever mean good, caution, bad
+const PALETTE = ['#26407f', '#8e44ad', '#0aa3c2', '#e67e22', '#34495e', '#e84393', '#7f8c8d', '#6c5ce7'];       // never green, amber or red: those only ever mean good, caution, bad
 const axisFmt = v => { const [div, suffix] = UNITS[S.unit] || UNITS.units; return S.unit === 'units' ? short(v) : (v / div).toLocaleString('en-US', {maximumFractionDigits: 1}) + suffix.trim(); };
 const trunc = (t, n) => String(t).length > n ? String(t).slice(0, n - 1) + '…' : String(t);
 function niceScale(min, max, n = 4) {
@@ -569,7 +570,7 @@ function chartBars({labels, series, stacked = false, height = 250, vf = null}) {
     for (const s of lines) { const v = Number(s.values[i] || 0); lo = Math.min(lo, v); hi = Math.max(hi, v); }
   });
   const sc = niceScale(lo, hi), y = v => T + h - ((v - sc.lo) / (sc.hi - sc.lo)) * h, zero = y(0);
-  for (const t of sc.ticks) root.append(svg('line', {x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: t === 0 ? '#9aa0bd' : '#e3e5f0'}), svg('text', {x: L - 6, y: y(t) + 3, 'text-anchor': 'end'}, ax(t)));
+  for (const t of sc.ticks) root.append(svg('line', {x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: t === 0 ? '#9a9484' : '#e3e5f0'}), svg('text', {x: L - 6, y: y(t) + 3, 'text-anchor': 'end'}, ax(t)));
   const slot = w / Math.max(1, labels.length), cx = i => L + slot * i + slot / 2, groupW = Math.min(slot * 0.74, stacked ? 56 : 40 * Math.max(1, bars.length));
   const posAcc = labels.map(() => 0), negAcc = labels.map(() => 0);
   bars.forEach((s, si) => labels.forEach((lab, i) => {
@@ -606,7 +607,7 @@ function chartDonut(items, {size = 200} = {}) {
       root.append(svg('path', {d: `M${x0} ${y0} A${R} ${R} 0 ${big} 1 ${x1} ${y1} L${x2} ${y2} A${r} ${r} 0 ${big} 0 ${x3} ${y3} Z`, fill: color, stroke: '#fff', 'stroke-width': 1.5}, tip)); }
     a = a1;
   });
-  root.append(svg('text', {x: c, y: c - 1, 'text-anchor': 'middle', style: 'font-size:14px;font-weight:700;fill:#1a1d33'}, axisFmt(total)), svg('text', {x: c, y: c + 15, 'text-anchor': 'middle'}, 'total'));
+  root.append(svg('text', {x: c, y: c - 1, 'text-anchor': 'middle', style: 'font-size:14px;font-weight:700;fill:#10192E'}, axisFmt(total)), svg('text', {x: c, y: c + 15, 'text-anchor': 'middle'}, 'total'));
   return el('div', {class: 'donut'}, el('div', {class: 'ring'}, root), el('div', {class: 'dlegend'}, shown.map((it, i) => el('div', {class: 'drow'}, el('b', {style: 'background:' + PALETTE[i % PALETTE.length]}),
     el('span', {title: it.label}, trunc(it.label, 26)), el('span', {class: 'v'}, `${(Number(it.value) / total * 100).toFixed(0)}% · ${fmt(it.value)}`)))));
 }
@@ -618,14 +619,14 @@ function chartWaterfall(steps, {height = 270} = {}) {
   let run = 0;
   const bars = steps.map(s => { if (s.kind === 'total') { run = Number(s.value); return {from: 0, to: run, s}; } const from = run; run += Number(s.value); return {from, to: run, s}; });
   const sc = niceScale(Math.min(0, ...bars.flatMap(b => [b.from, b.to])), Math.max(0, ...bars.flatMap(b => [b.from, b.to]))), y = v => T + h - ((v - sc.lo) / (sc.hi - sc.lo)) * h;
-  for (const t of sc.ticks) root.append(svg('line', {x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: t === 0 ? '#9aa0bd' : '#e3e5f0'}), svg('text', {x: L - 6, y: y(t) + 3, 'text-anchor': 'end'}, axisFmt(t)));
+  for (const t of sc.ticks) root.append(svg('line', {x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: t === 0 ? '#9a9484' : '#e3e5f0'}), svg('text', {x: L - 6, y: y(t) + 3, 'text-anchor': 'end'}, axisFmt(t)));
   const slot = w / bars.length, bw = Math.min(56, slot * 0.62);
   bars.forEach((b, i) => {
     const x = L + slot * i + slot / 2, top = Math.min(y(b.from), y(b.to)), bottom = Math.max(y(b.from), y(b.to));
-    const fill = b.s.kind === 'total' ? (i === 0 ? '#9aa0bd' : '#4361ee') : (b.to >= b.from ? '#1e8e4a' : '#c0392b');
+    const fill = b.s.kind === 'total' ? (i === 0 ? '#9a9484' : '#26407f') : (b.to >= b.from ? '#1e8e4a' : '#c0392b');
     root.append(svg('rect', {x: x - bw / 2, y: top, width: bw, height: Math.max(1.5, bottom - top), fill, rx: 2}, svg('title', {}, `${b.s.label}: ${b.s.kind === 'total' ? fmt(b.s.value) : (Number(b.s.value) > 0 ? '+' : '') + fmt(b.s.value)}`)));
-    root.append(svg('text', {x, y: top - 5, 'text-anchor': 'middle', style: 'font-weight:600;fill:#1a1d33'}, (b.s.kind !== 'total' && Number(b.s.value) > 0 ? '+' : '') + axisFmt(b.s.value)));
-    if (i < bars.length - 1) root.append(svg('line', {x1: x + bw / 2, x2: x + slot - bw / 2, y1: y(b.to), y2: y(b.to), stroke: '#9aa0bd', 'stroke-dasharray': '3 3'}));
+    root.append(svg('text', {x, y: top - 5, 'text-anchor': 'middle', style: 'font-weight:600;fill:#10192E'}, (b.s.kind !== 'total' && Number(b.s.value) > 0 ? '+' : '') + axisFmt(b.s.value)));
+    if (i < bars.length - 1) root.append(svg('line', {x1: x + bw / 2, x2: x + slot - bw / 2, y1: y(b.to), y2: y(b.to), stroke: '#9a9484', 'stroke-dasharray': '3 3'}));
     const words = String(b.s.label).split(' '), l1 = trunc(words.slice(0, Math.ceil(words.length / 2)).join(' '), 14), l2 = trunc(words.slice(Math.ceil(words.length / 2)).join(' '), 14);
     root.append(svg('text', {x, y: H - 30, 'text-anchor': 'middle'}, l1), svg('text', {x, y: H - 18, 'text-anchor': 'middle'}, l2));
   });
@@ -639,10 +640,10 @@ function chartHBars(rows, {a = 'Actual', b = 'Budget'} = {}) {
   const max = Math.max(1, ...rows.flatMap(r => [Math.abs(Number(r.a)), Math.abs(Number(r.b))])), x = v => (Math.abs(Number(v)) / max) * w;
   rows.forEach((r, i) => {
     const y0 = T + i * rh;
-    root.append(svg('text', {x: L - 8, y: y0 + 18, 'text-anchor': 'end', style: 'fill:#1a1d33;font-size:11px'}, trunc(r.label, 22)),
-      svg('rect', {x: L, y: y0 + 5, width: Math.max(1, x(r.a)), height: 12, fill: '#4361ee', rx: 2}, svg('title', {}, `${r.label} · ${a}: ${fmt(r.a)}`)),
-      svg('rect', {x: L, y: y0 + 19, width: Math.max(1, x(r.b)), height: 9, fill: '#c3c8e0', rx: 2}, svg('title', {}, `${r.label} · ${b}: ${fmt(r.b)}`)),
-      svg('text', {x: L + Math.max(x(r.a), x(r.b)) + 6, y: y0 + 17, style: 'fill:#4b5070'}, `${axisFmt(r.a)} / ${axisFmt(r.b)}`));
+    root.append(svg('text', {x: L - 8, y: y0 + 18, 'text-anchor': 'end', style: 'fill:#10192E;font-size:11px'}, trunc(r.label, 22)),
+      svg('rect', {x: L, y: y0 + 5, width: Math.max(1, x(r.a)), height: 12, fill: '#26407f', rx: 2}, svg('title', {}, `${r.label} · ${a}: ${fmt(r.a)}`)),
+      svg('rect', {x: L, y: y0 + 19, width: Math.max(1, x(r.b)), height: 9, fill: '#d3cdbd', rx: 2}, svg('title', {}, `${r.label} · ${b}: ${fmt(r.b)}`)),
+      svg('text', {x: L + Math.max(x(r.a), x(r.b)) + 6, y: y0 + 17, style: 'fill:#3f4760'}, `${axisFmt(r.a)} / ${axisFmt(r.b)}`));
   });
   return root;
 }
@@ -665,8 +666,8 @@ function tileChart(t) {
   if (t.type === 'donut') return chartDonut(lines.map(l => ({label: l, value: pick(l)[metric]})), {size: 190});
   const lm = r.line_months || {}, withMonths = lines.every(l => lm[l] && lm[l].length > 1);
   const kind = t.type === 'line' ? 'line' : t.type === 'area' ? 'area' : 'bar';
-  if (!withMonths) return el('div', {}, chartBars({labels: lines, series: t.metric === 'both' ? [{name: 'Actual', color: '#4361ee', values: lines.map(l => pick(l).actual), kind}, {name: 'Budget', color: '#c3c8e0', values: lines.map(l => pick(l).budget), kind}]
-      : [{name: label(metric), color: '#4361ee', values: lines.map(l => pick(l)[metric]), kind}], height: 220}), el('p', {class: 'hint'}, 'Only one period is available, so lines are compared side by side.'));
+  if (!withMonths) return el('div', {}, chartBars({labels: lines, series: t.metric === 'both' ? [{name: 'Actual', color: '#26407f', values: lines.map(l => pick(l).actual), kind}, {name: 'Budget', color: '#d3cdbd', values: lines.map(l => pick(l).budget), kind}]
+      : [{name: label(metric), color: '#26407f', values: lines.map(l => pick(l)[metric]), kind}], height: 220}), el('p', {class: 'hint'}, 'Only one period is available, so lines are compared side by side.'));
   const labels = lm[lines[0]].map(m => m.month), series = [];
   lines.forEach((l, i) => {
     const color = PALETTE[i % PALETTE.length];
@@ -698,16 +699,16 @@ function tileDialog() {
 function viewReports() {
   const r = S.res, b = r.bva, inc = Number(b.income.actual), margin = inc ? Number(b.net.actual) / inc * 100 : null, trend = r.trend, host = el('div');
   const monthly = trend.length > 1
-    ? [chartBars({labels: trend.map(t => t.month), series: [{name: 'Income', color: '#4361ee', values: trend.map(t => t.income_actual)}, {name: 'Expenses', color: '#c3c8e0', values: trend.map(t => t.expenses_actual)}, {name: 'Net profit', color: '#8e44ad', kind: 'line', values: trend.map(t => t.net_actual)}]}),
-       legend(['#4361ee', 'Income'], ['#c3c8e0', 'Expenses'], ['#8e44ad', 'Net profit'])]
-    : [chartBars({labels: ['Income', 'Expenses', 'Net profit'], series: [{name: 'Actual', color: '#4361ee', values: [b.income.actual, b.expenses.actual, b.net.actual]}, {name: 'Budget', color: '#c3c8e0', values: [b.income.budget, b.expenses.budget, b.net.budget]}]}), legend(['#4361ee', 'Actual'], ['#c3c8e0', 'Budget'])];
+    ? [chartBars({labels: trend.map(t => t.month), series: [{name: 'Income', color: '#26407f', values: trend.map(t => t.income_actual)}, {name: 'Expenses', color: '#d3cdbd', values: trend.map(t => t.expenses_actual)}, {name: 'Net profit', color: '#8e44ad', kind: 'line', values: trend.map(t => t.net_actual)}]}),
+       legend(['#26407f', 'Income'], ['#d3cdbd', 'Expenses'], ['#8e44ad', 'Net profit'])]
+    : [chartBars({labels: ['Income', 'Expenses', 'Net profit'], series: [{name: 'Actual', color: '#26407f', values: [b.income.actual, b.expenses.actual, b.net.actual]}, {name: 'Budget', color: '#d3cdbd', values: [b.income.budget, b.expenses.budget, b.net.budget]}]}), legend(['#26407f', 'Actual'], ['#d3cdbd', 'Budget'])];
   const drivers = b.drivers.slice(0, 5), explained = drivers.reduce((a, d) => a + Number(d.profit_impact), 0), other = Number(b.net.variance) - explained;
   const steps = [{label: 'Budget profit', value: b.net.budget, kind: 'total'}, ...drivers.map(d => ({label: d.line, value: d.profit_impact})), ...(Math.abs(other) > 0.005 ? [{label: 'All other lines', value: other}] : []), {label: 'Actual profit', value: b.net.actual, kind: 'total'}];
   const groups = r.groups, expG = groups.filter(g => g.section === 'expense').map(g => ({label: g.group, value: g.actual})), incG = groups.filter(g => g.section === 'income').map(g => ({label: g.group, value: g.actual}));
   const ratios = r.ratios.filter(x => x.section === 'expense' && x.pct_of_revenue != null).map(x => ({label: x.line, pct: Number(x.pct_of_revenue)})).sort((x, y) => y.pct - x.pct).slice(0, 8);
   const fx = r.fx ? chartCard('Revenue variance: volume vs exchange rate', 'How much of the revenue variance is selling more or less, and how much is the currency.', chartBars({labels: [...r.fx.lines.map(l => l.name), 'Total'], stacked: true, height: 230,
-      series: [{name: 'Volume', color: '#4361ee', values: [...r.fx.lines.map(l => l.volume_variance), r.fx.total.volume_variance]}, {name: 'Exchange rate', color: '#0aa3c2', values: [...r.fx.lines.map(l => l.fx_variance), r.fx.total.fx_variance]}]}),
-    legend(['#4361ee', 'Volume'], ['#0aa3c2', 'Exchange rate'])) : null;
+      series: [{name: 'Volume', color: '#26407f', values: [...r.fx.lines.map(l => l.volume_variance), r.fx.total.volume_variance]}, {name: 'Exchange rate', color: '#0aa3c2', values: [...r.fx.lines.map(l => l.fx_variance), r.fx.total.fx_variance]}]}),
+    legend(['#26407f', 'Volume'], ['#0aa3c2', 'Exchange rate'])) : null;
   const tilesBox = el('div', {class: 'tiles'});
   let tiles = loadTiles();
   const drawTiles = () => tilesBox.replaceChildren(...(tiles.length ? tiles.map(t => el('div', {class: 'card chartcard'}, el('div', {class: 'row', style: 'margin-bottom:4px'}, el('h2', {class: 'grow'}, t.title), el('span', {class: 'hint'}, TYPES.find(x => x[0] === t.type)[1]),
@@ -720,9 +721,9 @@ function viewReports() {
     el('div', {class: 'kpis'}, kpi('Income', fmt(b.income.actual), `budget ${fmt(b.income.budget)} · ${pct(b.income.variance_pct)}`, b.income.status), kpi('Expenses', fmt(b.expenses.actual), `budget ${fmt(b.expenses.budget)} · ${pct(b.expenses.variance_pct)}`, b.expenses.status),
       kpi('Net profit', fmt(b.net.actual), `budget ${fmt(b.net.budget)} · ${pct(b.net.variance_pct)}`, b.net.status), kpi('Net margin', margin == null ? '—' : margin.toFixed(1) + '%', 'net profit as a share of income', margin == null ? '' : margin >= 10 ? 'ok' : margin >= 0 ? 'warn' : 'bad')),
     el('div', {class: 'grid2'}, chartCard(trend.length > 1 ? 'Income, expenses and profit by month' : 'Income, expenses and net profit', trend.length > 1 ? 'Actual by month; the line is net profit.' : 'Actual against budget for the period.', ...monthly),
-      chartCard('Profit bridge: budget to actual', 'How profit got from the budget to the actual: the biggest drivers, in order.', chartWaterfall(steps), legend(['#9aa0bd', 'Budget'], ['#1e8e4a', 'Helped profit'], ['#c0392b', 'Hurt profit'], ['#4361ee', 'Actual']))),
+      chartCard('Profit bridge: budget to actual', 'How profit got from the budget to the actual: the biggest drivers, in order.', chartWaterfall(steps), legend(['#9a9484', 'Budget'], ['#1e8e4a', 'Helped profit'], ['#c0392b', 'Hurt profit'], ['#26407f', 'Actual']))),
     el('div', {class: 'grid2'}, chartCard('Where the money goes', 'Expenses by group.', chartDonut(expG)), chartCard('Where the money comes from', 'Income by group.', chartDonut(incG))),
-    el('div', {class: 'grid2'}, chartCard('Budget vs actual by group', 'Each group, actual (dark) over budget (light).', chartHBars(groups.slice(0, 9).map(g => ({label: g.group, a: g.actual, b: g.budget}))), legend(['#4361ee', 'Actual'], ['#c3c8e0', 'Budget'])),
+    el('div', {class: 'grid2'}, chartCard('Budget vs actual by group', 'Each group, actual (dark) over budget (light).', chartHBars(groups.slice(0, 9).map(g => ({label: g.group, a: g.actual, b: g.budget}))), legend(['#26407f', 'Actual'], ['#d3cdbd', 'Budget'])),
       chartCard('Costs as a share of revenue', 'The eight biggest cost lines.', ratios.length ? pctBars(ratios) : stateBox('No cost lines', 'Nothing to compare.'))),
     fx,
     el('div', {class: 'row no-print', style: 'margin:6px 0 10px'}, el('h2', {class: 'grow', style: 'font-size:1.05rem'}, 'Your charts'),
