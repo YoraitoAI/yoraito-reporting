@@ -8,7 +8,7 @@ one local user. Because nothing asks for a password, the server listens on 127.0
 * state-changing requests are refused when a browser ``Origin`` header names a different host (so a web page on another site
   cannot make your browser change your data);
 * the person acting on a review is always the local user, never a typed name;
-* the AI assistant is off until the user switches it on, only ever sees figures the code already computed, and its API key is the
+* the AI assistant is off until the user switches it on, only ever sees figures the code already computed (plus the retrieved parts of the app's own guide), and its API key is the
   server's (``OPENROUTER_API_KEY``): users never type it and it is never sent to the browser.
 
 Every number is computed by deterministic ``Decimal`` code; amounts leave this API as strings so no precision is lost.
@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from yoraito_reporting import adjustments, analysis, assistant, auth, budget, cashflow, checks, executive_summary, health, mis_pack, mis_report, revenue_fx, tally_tb, tb_mapping, trial_balance
+from yoraito_reporting import adjustments, analysis, assistant, auth, budget, cashflow, checks, executive_summary, health, knowledge, mis_pack, mis_report, revenue_fx, tally_tb, tb_mapping, trial_balance
 from yoraito_reporting.datasets import DatasetError, DatasetStore
 from yoraito_reporting.events import EventLog
 from yoraito_reporting.review import ReviewError, ReviewStore, data_hash
@@ -718,13 +718,20 @@ def api_ai_chat(body: dict, user: dict = Depends(require("view"))):
         result = run_analysis(data)
     except (ValueError, KeyError, TypeError):
         result = None                                           # still answer "how do I ..." questions when the figures cannot be computed
-    context = assistant.build_context(result, title=str(rec.get("title") or ""), page=str(body.get("page") or "")[:40], period=period,
-                                      currency=str(data.get("symbol") or ""))
+    page = str(body.get("page") or "")[:40]
+    typed = assistant.user_texts(body.get("messages"))
+    question, earlier = (typed[-1] if typed else ""), (typed[-2] if len(typed) > 1 else "")
+    guide = knowledge.retrieve(question, page=page, previous=earlier)                  # the parts of the app's own guide about this question
+    context = assistant.build_context(result, title=str(rec.get("title") or ""), page=page, period=period,
+                                      currency=str(data.get("symbol") or ""), question=question)
+    guide_text = knowledge.render(guide)
     try:
-        reply = assistant.chat(settings, body.get("messages"), context)
+        reply = assistant.chat(settings, body.get("messages"), context, knowledge=guide_text)
     except assistant.AssistantError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from None
-    return _json({"reply": reply, "model": settings.model()})
+    return _json({"reply": reply, "model": settings.model(),
+                  "sources": [{"source": c.source, "title": c.title} for c in guide],
+                  "unverified": assistant.unverified_numbers(reply, [context, guide_text, *typed])})
 
 
 # -- the app itself (the page and its scripts are static; every API above goes through the cross-site check) ----------

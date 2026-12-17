@@ -58,7 +58,7 @@ OPENROUTER_MODEL=your-model-id          # required: any OpenRouter model name
 
 A real environment variable wins over the `.env` file; with Docker, `docker compose` passes both through. Without a key and model the switch says "Not set up" and explains what to do.
 The assistant never does the maths: the server rebuilds the figures from the saved report, sends the model a text summary of them, and tells it to quote only those numbers.
-While it is on, a user's question and that summary go to OpenRouter and are billed to the server's key; switching it off stops that.
+What it says about the app itself (steps, button names, rules) comes from the app's own guide in `src/yoraito_reporting/knowledge/`: the sections that best match the question are retrieved and sent with it. Any figure in an answer that is not in the report is flagged under the answer. While it is on, a user's question, that summary and the retrieved guide sections go to OpenRouter and are billed to the server's key; switching it off stops that. How it works step by step, how it is evaluated (`python scripts/eval_assistant.py`) and how to extend it: [docs/AI_ASSISTANT.md](docs/AI_ASSISTANT.md).
 
 **What is in it**
 

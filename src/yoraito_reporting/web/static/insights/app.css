@@ -140,6 +140,8 @@ ul.guide { margin:0; padding-left:18px; font-size:.86rem; line-height:1.55; colo
 .aimsg.assistant { align-self:flex-start; background:#fff; border:1px solid var(--line); border-bottom-left-radius:4px; }
 .aimsg.err { background:var(--bad-bg); border-color:#f1b9b3; color:var(--bad); }
 .aimsg p + p, .aimsg p + ul, .aimsg ul + p { margin-top:6px; } .aimsg ul { padding-left:18px; }
+.aimsg .ainote { margin-top:8px; padding-top:6px; border-top:1px dashed var(--line); font-size:.74rem; color:var(--muted); }
+.aimsg .ainote.warn { color:var(--warn); }
 .aihello p { color:var(--soft); font-size:.84rem; margin:6px 0 10px; } .aihello .banner { margin-bottom:10px; }
 .chips { display:flex; flex-direction:column; gap:7px; align-items:flex-start; }
 .chip { background:#fff; border:1px solid var(--line); color:var(--brand); border-radius:16px; padding:6px 12px; font-size:.8rem; cursor:pointer; text-align:left; } .chip:hover:not(:disabled) { background:var(--brand-l); border-color:var(--brand); } .chip:disabled { opacity:.5; cursor:not-allowed; }
