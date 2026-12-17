@@ -134,6 +134,7 @@ MCP clients.
 ## License
 
 AGPL-3.0-only. See LICENSE.
+
 ## Brand
 
 The logo files and colors come from the Yoraito Labs lockups (v2). In this repository:
