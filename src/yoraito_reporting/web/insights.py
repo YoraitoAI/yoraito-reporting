@@ -746,6 +746,14 @@ def insights_js():
     return _asset("app.js", "application/javascript; charset=utf-8")
 
 
+@router.get("/insights/brand/{name}")
+def insights_brand(name: str):
+    """The Yoraito logo files (lockups, mark, app icon). Only plain ``.svg`` names that exist in the brand folder are served."""
+    if not re.fullmatch(r"[a-z0-9-]{1,60}\.svg", name) or not (_static / "brand" / name).is_file():
+        raise HTTPException(status_code=404, detail="not found")
+    return Response((_static / "brand" / name).read_text(encoding="utf-8"), media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=3600"})
+
+
 @router.get("/insights/app.css")
 def insights_css():
     return _asset("app.css", "text/css; charset=utf-8")

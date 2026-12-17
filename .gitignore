@@ -20,3 +20,6 @@ release/
 
 # secrets: the OpenRouter key lives here, never in git
 .env
+
+# the brand download is not committed: only the files the app uses are, under insights/brand/
+Yoraito-Labs-lockups*.zip

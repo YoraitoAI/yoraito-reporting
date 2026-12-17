@@ -22,8 +22,8 @@ from .budget import EXPENSE, INCOME, to_decimal
 
 MONEY = '#,##0.00;[Red]-#,##0.00'
 PCT = '0.0%;[Red]-0.0%'
-HEAD = PatternFill("solid", fgColor="E8EEFF")
-TOTAL = PatternFill("solid", fgColor="F3F4FA")
+HEAD = PatternFill("solid", fgColor="F1ECDF")      # Yoraito sand (was a cool blue tint)
+TOTAL = PatternFill("solid", fgColor="F4F0E6")
 FILLS = {"favourable": PatternFill("solid", fgColor="D4EDDA"), "adverse": PatternFill("solid", fgColor="FDE0E0"),
          "unbudgeted": PatternFill("solid", fgColor="FFF3CD"), "on_track": PatternFill(fill_type=None)}
 CHECK_FILLS = {"pass": FILLS["favourable"], "warn": FILLS["unbudgeted"], "fail": FILLS["adverse"]}
