@@ -53,13 +53,13 @@ def switch_on(client):
 
 def test_it_is_off_by_default_and_reports_whether_the_server_has_a_key_and_model(client, monkeypatch):
     s = client.get("/api/insights/ai/settings").json()
-    assert s == {"enabled": False, "configured": False, "model": ""}
+    assert s == {"enabled": False, "configured": False, "model": "", "source": None}
     monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
     s = client.get("/api/insights/ai/settings").json()
     assert s["configured"] is False and s["model"] == ""                    # no model configured yet
     monkeypatch.setenv("OPENROUTER_MODEL", "test/model-b")
     s = client.get("/api/insights/ai/settings").json()
-    assert s["configured"] is True and s["model"] == "test/model-b" and KEY not in json.dumps(s)     # never the key
+    assert s["configured"] is True and s["model"] == "test/model-b" and s["source"] == "server" and KEY not in json.dumps(s)     # never the key
 
 
 def test_users_just_switch_it_on_and_off_with_a_server_key(client, server_key):
@@ -67,9 +67,9 @@ def test_users_just_switch_it_on_and_off_with_a_server_key(client, server_key):
     assert client.put("/api/insights/ai/settings", json={"enabled": False}).json()["enabled"] is False
 
 
-def test_switching_on_without_a_server_key_says_the_administrator_must_set_it(client):
+def test_switching_on_with_no_model_anywhere_points_to_ai_settings(client):
     r = client.put("/api/insights/ai/settings", json={"enabled": True})
-    assert r.status_code == 409 and "OPENROUTER_API_KEY" in r.json()["detail"]
+    assert r.status_code == 409 and "AI settings" in r.json()["detail"]
     assert client.get("/api/insights/ai/settings").json()["enabled"] is False
 
 
@@ -112,11 +112,67 @@ def test_chat_is_refused_while_the_assistant_is_off(client, server_key, monkeypa
     assert r.status_code == 403 and "switched off" in r.json()["detail"] and calls == []
 
 
-def test_chat_needs_a_server_key(client, server_key, monkeypatch):
+def test_chat_without_a_server_key_or_a_saved_model_points_to_ai_settings(client, server_key, monkeypatch):
     switch_on(client)
     monkeypatch.delenv("OPENROUTER_API_KEY")                                      # the administrator removed it afterwards
     r = ask(client)
-    assert r.status_code == 400 and "OPENROUTER_API_KEY" in r.json()["detail"]
+    assert r.status_code == 400 and "AI settings" in r.json()["detail"]
+
+
+# -- the model chosen in the app's AI settings (no server key: the desktop app and a single-user install) ------------
+
+class FakeLLM:
+    def __init__(self, reply="From the saved model.", error=None):
+        self.reply, self.error, self.calls = reply, error, []
+
+    def chat(self, messages, **kwargs):
+        self.calls.append({"messages": messages, **kwargs})
+        if self.error:
+            raise self.error
+        return type("Result", (), {"message": type("Msg", (), {"content": self.reply})()})()
+
+
+def save_model(provider="openai", model="gpt-test", api_key="sk-user-key-1234"):
+    from yoraito_reporting import ai_config
+    ai_config.save_settings(provider, model=model, base_url="https://api.example.com/v1", api_key=api_key)
+
+
+def test_a_model_saved_in_ai_settings_lets_users_switch_the_assistant_on(client):
+    save_model()
+    s = client.get("/api/insights/ai/settings").json()
+    assert s["configured"] is True and s["source"] == "app" and s["model"] == "gpt-test" and "sk-user-key" not in json.dumps(s)
+    assert switch_on(client)["enabled"] is True
+
+
+def test_a_chat_turn_goes_to_the_saved_model_when_the_server_has_no_key(client, monkeypatch):
+    save_model()
+    switch_on(client)
+    llm = FakeLLM("Net profit is **1,900.00**.")
+    from yoraito_reporting import ai
+    monkeypatch.setattr(ai, "llm_from_env", lambda: llm)
+    calls = []
+    monkeypatch.setattr(assistant.urllib.request, "urlopen", fake_openrouter(calls=calls))
+    r = ask(client, "How is profit?", period=["Aug-26"])
+    assert r.status_code == 200 and r.json()["reply"] == "Net profit is **1,900.00**." and calls == []     # never OpenRouter
+    (call,) = llm.calls
+    assert call["messages"][0]["role"] == "system" and "1,900.00" in call["messages"][0]["content"]
+    assert call["max_tokens"] == assistant.MAX_REPLY_TOKENS and call["messages"][-1]["content"] == "How is profit?"
+
+
+def test_a_saved_model_error_is_shown_without_the_key(client, monkeypatch):
+    from yoraito_core.llm import LLMError
+    from yoraito_reporting import ai
+    save_model()
+    switch_on(client)
+    monkeypatch.setattr(ai, "llm_from_env", lambda: FakeLLM(error=LLMError("401 bad key")))
+    r = ask(client)
+    assert r.status_code == 502 and "AI settings" in r.json()["detail"] and "sk-user-key" not in r.text
+
+
+def test_a_server_key_wins_over_a_saved_model(client, server_key):
+    save_model()
+    s = client.get("/api/insights/ai/settings").json()
+    assert s["source"] == "server" and s["model"] == MODEL
 
 
 def test_chat_needs_a_server_model(client, server_key, monkeypatch):
