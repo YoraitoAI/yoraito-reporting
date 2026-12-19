@@ -35,6 +35,10 @@
       [
         "src/yoraito_reporting/web/static",
         "yoraito_reporting/web/static"
+      ],
+      [
+        "src/yoraito_reporting/knowledge",
+        "yoraito_reporting/knowledge"
       ]
     ],
     "hiddenImports": [

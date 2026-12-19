@@ -1146,10 +1146,16 @@ function aiChatView(draft) {
       !s.configured ? el('div', {class: 'banner warn'}, 'The AI assistant is not set up on this server yet. The administrator needs to set OPENROUTER_API_KEY and OPENROUTER_MODEL and restart.') : null,
       s.configured ? el('p', {class: 'hint'}, 'While it is on, your question and a text summary of this report are sent to OpenRouter. Switch it off in the sidebar to stop that.') : null,
       el('div', {class: 'chips'}, sug.map(t => el('button', {class: 'chip', disabled: !s.configured, onclick: () => send(t)}, t)))) : null,
-    AI.msgs.map(m => el('div', {class: 'aimsg ' + m.role + (m.error ? ' err' : '')}, m.role === 'assistant' && !m.error ? aiFormat(m.content) : m.content)),
+    AI.msgs.map(m => el('div', {class: 'aimsg ' + m.role + (m.error ? ' err' : '')}, m.role === 'assistant' && !m.error ? [aiFormat(m.content), aiNotes(m)] : m.content)),
     AI.busy ? el('div', {class: 'aimsg assistant'}, el('span', {class: 'dots'}, el('i'), el('i'), el('i'))) : null);
   return el('div', {class: 'aichat'}, log, el('div', {class: 'aiin'}, input,
     el('button', {class: 'btn', disabled: AI.busy || !s.configured, onclick: () => send(input.value), 'aria-label': 'Send'}, 'Send')));
+}
+/* under an answer: a warning for any figure that is not in the report, and which parts of the app's guide it was based on */
+function aiNotes(m) {
+  const bad = m.unverified || [], src = [...new Set((m.sources || []).map(s => s.title))];
+  return [bad.length ? el('p', {class: 'ainote warn', role: 'note'}, 'Not found in this report: ' + bad.join(', ') + '. If these are not examples, check them before you rely on them.') : null,
+          src.length ? el('p', {class: 'ainote'}, 'From the app guide: ' + src.join(' · ')) : null];
 }
 /* a tiny, safe formatter: paragraphs, bullet lists and **bold**; everything is added as text nodes */
 function aiInline(text) {
@@ -1170,7 +1176,7 @@ async function aiSend(text) {
   AI.msgs.push({role: 'user', content: text}); AI.busy = true; aiRender();
   try {
     const r = await api('/api/insights/ai/chat', {method: 'POST', body: {messages: AI.msgs.filter(m => !m.error).map(m => ({role: m.role, content: m.content})), period: S.period, page: parseHash().name}});
-    AI.msgs.push({role: 'assistant', content: r.reply});
+    AI.msgs.push({role: 'assistant', content: r.reply, sources: r.sources || [], unverified: r.unverified || []});
   } catch (e) {
     AI.msgs.push({role: 'assistant', content: e.message, error: true});
     if (e.status === 403 || e.status === 400) await aiLoad();                  // switched off elsewhere, or no key: bring the sidebar up to date
