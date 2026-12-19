@@ -1,7 +1,7 @@
 # Yoraito Reporting: overview
 
 ## What is Yoraito Reporting, and what is it for
-Yoraito Reporting turns a trial balance and a budget into a P&L (budget vs actual), a balance sheet, a cash flow statement, a business scorecard, reliability checks, an Excel MIS pack and a review and sign-off step. It runs on your own computer: the data stays on your machine. Open it at http://127.0.0.1:17922/insights (or the desktop app).
+Yoraito Reporting turns a trial balance and a budget into a P&L (budget vs actual), a balance sheet, a cash flow statement, a business scorecard, reliability checks, an Excel MIS pack and a review and sign-off step. It runs on your own computer: the data stays on your machine. Open the Yoraito Reporting desktop app, or, if you started it from the command line, the address it printed.
 
 ## Pages in the sidebar
 The sidebar has these pages: Overview, Scorecard, P&L: budget vs actual, Analysis, Balance sheet, Cash flow, Revenue FX, Checks, Reports, Review & sign-off, Data. Use Data to add or change what the report is built from. Everything else is read from the active dataset.

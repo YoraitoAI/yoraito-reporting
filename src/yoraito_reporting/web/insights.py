@@ -692,13 +692,15 @@ def api_ai_settings(user: dict = Depends(require("view"))):
 
 @router.put("/api/insights/ai/settings")
 def api_ai_settings_save(body: dict, user: dict = Depends(require("edit"))):
-    """Switch the assistant on or off. The key and model are the server's (environment / .env), never set from the browser."""
+    """Switch the assistant on or off. The model is the server's (OPENROUTER_* environment) or the one saved in AI settings
+    (POST /api/ai/settings); the key is never sent back to the browser."""
     enabled = body.get("enabled")
     if not isinstance(enabled, bool):
         raise HTTPException(status_code=422, detail="'enabled' must be true or false.")
-    if enabled and not (_ai_settings().api_key() and _ai_settings().model()):
-        raise HTTPException(status_code=409, detail="The AI assistant is not set up on this server yet: the administrator needs to set OPENROUTER_API_KEY and OPENROUTER_MODEL (for example in a .env file) and restart.")
-    return _json(_ai_settings().update(enabled=enabled))
+    settings = _ai_settings()
+    if enabled and not settings.public()["configured"]:
+        raise HTTPException(status_code=409, detail=assistant.NO_SERVER_MODEL if settings.uses_server_key() else assistant.NOT_SET_UP)
+    return _json(settings.update(enabled=enabled))
 
 
 @router.post("/api/insights/ai/chat")

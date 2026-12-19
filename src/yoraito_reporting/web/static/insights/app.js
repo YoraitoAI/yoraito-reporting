@@ -1090,9 +1090,65 @@ async function aiLoad() {
   aiRender();
 }
 async function aiSetEnabled(on) {
+  if (on && AI.settings && !AI.settings.configured) { aiOpenSettings(); return; }   // nothing to turn on yet: choose a model first
   try { AI.settings = await api('/api/insights/ai/settings', {method: 'PUT', body: {enabled: on}}); }
-  catch (e) { toast(e.message, true); await aiLoad(); return; }              // e.g. the server has no OpenRouter key yet
+  catch (e) { toast(e.message, true); await aiLoad(); return; }
   AI.open = on; aiRender();
+}
+
+/* AI settings: the model and key are chosen here and saved on this computer (POST /api/ai/settings); the key is never shown again.
+   A desktop user has no terminal, so this is the only way to set the assistant up. A server's own OPENROUTER_* key still wins. */
+let aiDlg = null;
+function aiBuildSettings() {
+  const provider = el('select', {id: 'ai-provider'},
+    el('option', {value: 'off'}, 'Off'), el('option', {value: 'ollama'}, 'Ollama (a model on this computer)'),
+    el('option', {value: 'openai'}, 'OpenAI or OpenAI-compatible (OpenRouter, LM Studio, vLLM)'), el('option', {value: 'anthropic'}, 'Anthropic (Claude)'));
+  const model = el('input', {type: 'text', id: 'ai-model', maxlength: 120, autocomplete: 'off', placeholder: 'Default for the provider'});
+  const base = el('input', {type: 'text', id: 'ai-base', maxlength: 300, autocomplete: 'off', placeholder: 'https://api.openai.com/v1'});
+  const key = el('input', {type: 'password', id: 'ai-key', maxlength: 300, autocomplete: 'off', placeholder: 'Paste API key'});
+  const help = el('p', {class: 'hint'}), status = el('p', {class: 'hint', role: 'status'});
+  const save = el('button', {type: 'submit', class: 'btn'}, 'Save');
+  const field = (label, input) => el('label', {class: 'field'}, el('span', {}, label), input);
+  const baseField = field('Base URL', base), keyField = field('API key', key);
+  const form = el('form', {}, field('Provider', provider), help, field('Model', model), baseField, keyField, status,
+    el('div', {class: 'row'}, el('button', {type: 'button', class: 'btn sec', onclick: () => dlg.close()}, 'Cancel'), save));
+  const dlg = el('dialog', {id: 'ai-dialog', style: 'max-width:500px'}, el('h3', {}, 'AI settings'),
+    el('p', {}, 'Choose the model the AI assistant uses. Settings and the key are saved only on this computer; the key is never shown again. With Ollama nothing leaves this computer.'), form);
+  const hints = {off: 'The assistant stays off. Everything else in the app works without a model.',
+    ollama: 'Uses a model installed in Ollama on this computer. No key needed; leave the model blank to use the first one installed.',
+    openai: 'For OpenRouter set the base URL to https://openrouter.ai/api/v1 and a model such as anthropic/claude-haiku-4.5.',
+    anthropic: 'Paste an Anthropic API key. Leave the model blank for the default.'};
+  const sync = () => {
+    const p = provider.value, off = p === 'off';
+    help.textContent = hints[p] || hints.off;
+    model.disabled = off; key.disabled = off || p === 'ollama';
+    baseField.hidden = off || p === 'anthropic'; keyField.hidden = off || p === 'ollama';
+    base.placeholder = p === 'ollama' ? 'http://localhost:11434/v1' : 'https://api.openai.com/v1';
+  };
+  provider.addEventListener('change', sync);
+  form.addEventListener('submit', async ev => {
+    ev.preventDefault(); save.disabled = true; status.textContent = 'Saving…';
+    try {
+      const ai = await api('/api/ai/settings', {method: 'POST', body: {provider: provider.value, model: model.value.trim(), base_url: base.value.trim(), api_key: key.value}});
+      dlg.close(); await aiLoad();
+      if (ai.configured && AI.settings && AI.settings.configured && !AI.settings.enabled) await aiSetEnabled(true);
+      toast(ai.configured ? 'AI assistant set up: ' + (ai.model || ai.provider) : 'AI is off');
+    } catch (e) { status.textContent = e.message; }
+    finally { save.disabled = false; }
+  });
+  document.body.append(dlg);
+  return {dlg, provider, model, base, key, status, sync};
+}
+async function aiOpenSettings() {
+  let ai = {provider: 'off'};
+  try { ai = await api('/api/ai/settings', {quiet: true}); } catch (e) {}
+  if (!aiDlg) aiDlg = aiBuildSettings();
+  const {dlg, provider, model, base, key, status, sync} = aiDlg;
+  provider.value = ai.provider && ai.provider !== 'auto' ? ai.provider : 'off';
+  model.value = ai.saved ? (ai.model || '') : ''; base.value = ai.base_url || ''; key.value = '';
+  key.placeholder = ai.api_key_saved ? 'Key saved: leave blank to keep it' : 'Paste API key';
+  status.textContent = AI.settings && AI.settings.source === 'server' ? 'This server has its own OpenRouter key, which is used instead of these settings.' : '';
+  sync(); dlg.showModal();
 }
 
 /* the switch in the sidebar */
@@ -1104,7 +1160,8 @@ function aiRenderToggle() {
   const on = !!(AI.settings && AI.settings.enabled), known = !!AI.settings;
   host.replaceChildren(
     el('span', {class: 'aiico', 'aria-hidden': 'true'}, icon(AI_ICON)),
-    el('div', {class: 'aitxt label'}, el('b', {}, 'AI assistant'), el('span', {}, !known ? 'Unavailable' : on ? 'On' : AI.settings.configured ? 'Off' : 'Not set up')),
+    el('div', {class: 'aitxt label'}, el('b', {}, 'AI assistant'), el('span', {}, (!known ? 'Unavailable' : on ? 'On' : AI.settings.configured ? 'Off' : 'Not set up') + (known ? ' · ' : '')),
+      known ? el('button', {class: 'linkish', type: 'button', onclick: aiOpenSettings, title: 'Choose the model and key'}, 'AI settings') : null),
     el('button', {class: 'sw', role: 'switch', 'aria-checked': on ? 'true' : 'false', 'aria-label': 'AI assistant', disabled: !known,
       title: on ? 'Turn the AI assistant off' : 'Turn the AI assistant on', onclick: () => aiSetEnabled(!on)}, el('i', {})));
 }
@@ -1143,8 +1200,8 @@ function aiChatView(draft) {
   const log = el('div', {class: 'ailog', 'aria-live': 'polite'},
     !AI.msgs.length ? el('div', {class: 'aihello'}, el('b', {}, 'Hi, how can I help?'),
       el('p', {}, 'I can summarize this report, explain a variance or check, walk you through a task in the app, or answer a finance question. Figures come from the report’s own calculations; I do not do the maths.'),
-      !s.configured ? el('div', {class: 'banner warn'}, 'The AI assistant is not set up on this server yet. The administrator needs to set OPENROUTER_API_KEY and OPENROUTER_MODEL and restart.') : null,
-      s.configured ? el('p', {class: 'hint'}, 'While it is on, your question and a text summary of this report are sent to OpenRouter. Switch it off in the sidebar to stop that.') : null,
+      !s.configured ? el('div', {class: 'banner warn'}, 'The AI assistant has no model yet. ', el('button', {class: 'linkish', type: 'button', onclick: aiOpenSettings}, 'Open AI settings'), ' to choose one.') : null,
+      s.configured ? el('p', {class: 'hint'}, 'While it is on, your question and a text summary of this report are sent to ' + (s.source === 'server' ? 'OpenRouter' : 'the model in AI settings (' + (s.model || 'chosen there') + ')') + '. Switch it off in the sidebar to stop that.') : null,
       el('div', {class: 'chips'}, sug.map(t => el('button', {class: 'chip', disabled: !s.configured, onclick: () => send(t)}, t)))) : null,
     AI.msgs.map(m => el('div', {class: 'aimsg ' + m.role + (m.error ? ' err' : '')}, m.role === 'assistant' && !m.error ? [aiFormat(m.content), aiNotes(m)] : m.content)),
     AI.busy ? el('div', {class: 'aimsg assistant'}, el('span', {class: 'dots'}, el('i'), el('i'), el('i'))) : null);
