@@ -7,7 +7,7 @@ Yoraito Reporting turns a trial balance and a budget into a P&L (budget vs actua
 The sidebar has these pages: Overview, Scorecard, P&L: budget vs actual, Analysis, Balance sheet, Cash flow, Revenue FX, Checks, Reports, Review & sign-off, Data. Use Data to add or change what the report is built from. Everything else is read from the active dataset.
 
 ## Single user, no login
-There are no accounts, passwords or roles. It is a single-user app and the server only listens on this computer (127.0.0.1). The review log records actions under the name "me", or under the name in the YORAITO_USER setting. Because one person prepares and approves, the sign-off screen says so honestly ("same person prepared and approved").
+There are no accounts, passwords or roles. It is a single-user app and the server only listens on this computer (127.0.0.1). The review log records actions under the name you sign in to this computer with, or under the name in the YORAITO_USER setting. Because one person prepares and approves, the sign-off screen says so honestly ("same person prepared and approved").
 
 ## Period and units
 At the top of each report page you choose the period (one month, a quarter, or the whole year) and the units (units, thousands, lakhs, millions or crores). Units only change how amounts are shown. The Data page does not use the period or units.

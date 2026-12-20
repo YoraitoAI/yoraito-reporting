@@ -17,11 +17,11 @@ Open-source financial reporting and analytics, an alternative to Fathom, Syft an
 - **Variance analysis** — actual vs budget, prior period, year-over-year, forecast.
 - **Parquet snapshots + DuckDB** — queryable data lake, idempotent sync.
 - **MIS workbook builder** — multi-sheet Excel (Income, Expenses, Balance Sheet, Cash Flow, Ratios) with config-driven head mapping.
-- **Board packs** — PDF and PowerPoint with embedded charts and AI commentary.
+- **Board packs** — simple PDF and PowerPoint files built from text you supply, through the legacy API at `/`, the MCP server and the `report board_pack` CLI. They are not connected to the `/insights` app yet: there, use the Reports page (print to PDF) and the MIS workbook.
 - **Data lineage** — drill-down from KPI to source transaction, persisted to Parquet.
 - **AI integration** — AI proposes (commentary, SQL, anomaly narrative); code executes. No AI-generated numbers. Configure a provider in **AI settings** in the app; AI is off by default.
 - **MCP server** — exposes reporting tools to AI agents.
-- **Web app** — the local `/insights` app (sign-in, budget vs actual, MIS pack, review trail), plus a legacy React dashboard at `/`.
+- **Web app** — the local `/insights` app (budget vs actual, balance sheet and cash flow from trial balances, MIS pack, review trail; no sign-in, it only listens on this computer), plus a legacy React dashboard at `/`.
 - **CLI** — serve, verify, ingest, query, kpi, report.
 
 ## Quick start
@@ -42,7 +42,7 @@ views from a sidebar. All figures are computed by code (`Decimal`), never by an 
 
 **No login.** This is a single-user app: your data stays on your computer, so there are no accounts, passwords or roles. The server listens on
 `127.0.0.1` only (keep it that way, since nothing asks for a password), and requests that another website's page tries to make are refused.
-The review log records actions under the name `me`; set `YORAITO_USER='Asha'` to use your own name. Because one person prepares and approves, the
+The review log records actions under the name you sign in to this computer with; set `YORAITO_USER='Asha'` to use a different name. Because one person prepares and approves, the
 sign-off screen says so honestly ("same person prepared and approved") instead of requiring a second approver.
 
 **AI assistant.** An **AI assistant** switch sits at the bottom of the sidebar, off by default. Users just switch it on and a small round chat icon

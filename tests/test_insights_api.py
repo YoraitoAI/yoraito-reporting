@@ -306,3 +306,32 @@ def test_the_app_files_are_wired_to_the_api():
     for needle in ("chartWaterfall", "chartDonut", "chartBars", "chartHBars", "tbPane", "tileDialog"):   # the report charts and the trial balance flow are present
         assert needle in js, needle
     assert '<script src="/insights/app.js">' in c.get("/insights").text
+
+
+def test_the_review_log_names_the_computer_user_unless_yoraito_user_is_set(monkeypatch):
+    from yoraito_reporting import auth
+    monkeypatch.setattr("getpass.getuser", lambda: "priya")
+    assert auth.local_user()["username"] == "priya"
+    monkeypatch.setenv("YORAITO_USER", "Priya Shah")
+    assert auth.local_user()["username"] == "Priya Shah"
+    monkeypatch.delenv("YORAITO_USER")
+
+    def no_login():
+        raise OSError("no login name")
+    monkeypatch.setattr("getpass.getuser", no_login)
+    assert auth.local_user()["username"] == "me"
+
+
+def test_the_sample_has_a_balance_sheet_and_cash_flow_that_tie_to_its_pnl():
+    from decimal import Decimal
+    from yoraito_reporting.web.insights import demo_data, run_analysis
+    data = demo_data()
+    res = run_analysis(data)
+    bs = res["balance_sheet"]["totals"]
+    assert Decimal(bs["assets"]) == Decimal(bs["liabilities"]) + Decimal(bs["equity"])
+    profit = res["bva"]["income"]["actual"] - res["bva"]["expenses"]["actual"]
+    assert Decimal(data["tb_periods"]["Aug-26"]["period_profit"]) == profit                 # the same profit as the sample P&L
+    cf = res["cash_flow"]
+    assert cf["previous_period"] == "Jul-26" and cf["unexplained"] == 0 and cf["net_change"] == cf["actual_change"]
+    assert res["checks"]["gate_open"] is True and run_analysis(demo_data(broken=True))["checks"]["gate_open"] is False
+
