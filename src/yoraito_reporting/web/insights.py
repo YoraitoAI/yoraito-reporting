@@ -158,6 +158,32 @@ def demo_data(broken: bool = False) -> dict:
             {"name": "Export - EU (EUR)", "budget_foreign": 40000, "actual_foreign": 44500, "budget_rate": "1.08", "actual_rate": "1.12"},
             {"name": "Export - UK (GBP)", "budget_foreign": 22000, "actual_foreign": 20500, "budget_rate": "1.26", "actual_rate": "1.24"},
         ],
+        "tb_periods": _demo_tb_periods(),
+    }
+
+
+def _demo_bs(cash, receivables, stock, fixed, payables, accruals, loan, capital, reserves) -> list[dict]:
+    rows = [("Cash at bank", "asset", "Cash and bank", cash), ("Accounts receivable", "asset", "Current assets", receivables),
+            ("Inventory", "asset", "Current assets", stock), ("Fixed assets", "asset", "Fixed assets", fixed),
+            ("Accounts payable", "liability", "Current liabilities", payables), ("Accrued expenses", "liability", "Current liabilities", accruals),
+            ("Bank loan", "liability", "Borrowings", loan), ("Share capital", "equity", "Equity", capital), ("Retained earnings", "equity", "Equity", reserves)]
+    return [{"line": ln, "section": sec, "group": grp, "amount": f"{amt}.00", "cash": ln == "Cash at bank"} for ln, sec, grp, amt in rows]
+
+
+def _demo_tb_periods() -> dict:
+    """Balance sheets for the last two sample months, so the Balance sheet, Cash flow and the balance-sheet KPIs have something to show.
+
+    Month-by-month trial balances: each month carries its own profit (Jul-26 13,150.00 and Aug-26 1,900.00, the same as the sample
+    P&L), and July's profit is closed into retained earnings in August. Assets = liabilities + equity in both months, and the change
+    in cash (-4,900.00) equals operating + investing + financing cash flow.
+    """
+    return {
+        "Jul-26": {"balance_sheet": {"assets": "407000.00", "liabilities": "155500.00", "equity": "251500.00"}, "basis": "month",
+                   "period_profit": "13150.00", "depreciation": "0.00",
+                   "bs_lines": _demo_bs(73200, 133800, 52000, 148000, 58000, 19500, 78000, 100000, 138350)},
+        "Aug-26": {"balance_sheet": {"assets": "412300.00", "liabilities": "158900.00", "equity": "253400.00"}, "basis": "month",
+                   "period_profit": "1900.00", "depreciation": "0.00",
+                   "bs_lines": _demo_bs(68300, 142000, 54000, 148000, 61900, 22000, 75000, 100000, 151500)},
     }
 
 
@@ -422,7 +448,7 @@ async def api_tb_parse(file: UploadFile = File(...), strip_rollups: str = Form("
         store = _datasets()
         active = store.active_id()
         rec = store.get(active) if active else None
-        if rec and rec["data"].get("tb_periods") and guess:
+        if rec and not rec.get("demo") and rec["data"].get("tb_periods") and guess:          # never compare a real file with the sample
             stm = tb_mapping.build_statements(res["accounts"], {a["name"]: {"section": p["section"], "group": p["group"], "line": p["line"]} for a, p in zip(res["accounts"], proposals) if p["section"]})
             hint = tb_mapping.looks_cumulative(stm["pl"], rec["data"], guess)
     except (DatasetError, KeyError, ValueError):
@@ -466,7 +492,7 @@ def api_tb_build(body: dict, user: dict = Depends(require("edit"))):
                 if body.get("dataset_id") and body["dataset_id"] != active:
                     raise HTTPException(status_code=409, detail="The active dataset was changed since you opened this page. Reload and try again.")
                 _check_unchanged(rec, body.get("expected_updated_at"))
-                if not rec["data"].get("tb_periods"):
+                if rec.get("demo") or not rec["data"].get("tb_periods"):
                     raise ValueError("The active dataset was not built from trial balances, so a period cannot be added to it. Build a new dataset instead.")
                 data = _validated(tb_mapping.merge_period(rec["data"], period, stm, totals, basis=basis, fy_start=fy_start))
                 store.save(active, data, title=rec["title"])
@@ -551,7 +577,7 @@ def api_tb_build_multi(body: dict, user: dict = Depends(require("edit"))):
                 if body.get("dataset_id") and body["dataset_id"] != active:
                     raise HTTPException(status_code=409, detail="The active dataset was changed since you opened this page. Reload and try again.")
                 _check_unchanged(rec, body.get("expected_updated_at"))
-                if not rec["data"].get("tb_periods"):
+                if rec.get("demo") or not rec["data"].get("tb_periods"):
                     raise ValueError("The active dataset was not built from trial balances, so months cannot be added to it. Build a new dataset instead.")
                 data = rec["data"]
             else:

@@ -183,7 +183,7 @@ function renderTopbar() {
   const name = parseHash().name, general = name === 'data';       // period and units do not apply to these pages
   bar.replaceChildren(...[el('div', {}, el('h1', {}, TITLES[name] || 'Overview'), el('div', {class: 'sub'}, S.ws.title + (S.res && !general ? ' · ' + (S.res.period_months.join(', ') || 'all periods') : ''))),
     el('span', {class: 'grow'}), general ? null : menu, general ? null : unit,
-    hasMonths && !S.ws.demo ? el('button', {class: 'btn small no-print', title: 'Complete MIS: Summary P&L, Summary BS with a check row, cash flow, metrics and adjustments for every month, with live formulas', onclick: ev => downloadPack(ev.currentTarget)}, '⬇ Download MIS') : null].filter(Boolean));
+    hasMonths ? el('button', {class: 'btn small no-print', title: 'Complete MIS: Summary P&L, Summary BS with a check row, cash flow, metrics and adjustments for every month, with live formulas', onclick: ev => downloadPack(ev.currentTarget)}, '⬇ Download MIS') : null].filter(Boolean));
 }
 
 function parseHash() {
@@ -879,7 +879,7 @@ const DEFAULT_GROUP = {income: 'Revenue', expense: 'Other expenses', asset: 'Cur
 function tbPane() {
   const host = el('div'), st = {parsed: null, mapping: {}, rows: [], period: '', title: '', mode: 'new', q: '', onlyReview: true, file: null, strip: true, basis: 'month', fy: Number(store.get('fy_start', S.data.currency === 'INR' ? '4' : '1')), touched: new Set(), multi: false, picked: new Set(), adjs: [], gross: true};
   const groups = [...new Set((S.data.lines || []).map(l => l.group).filter(Boolean)), 'Revenue', 'Other income', 'Cost of sales', 'Employee cost', 'Marketing', 'Premises', 'Technology', 'Admin', 'Finance cost', 'Depreciation', 'Tax', 'Other expenses'].filter((g, i, a) => a.indexOf(g) === i);
-  const canAdd = !!(S.data.tb_periods && Object.keys(S.data.tb_periods).length);
+  const canAdd = !S.ws.demo && !!(S.data.tb_periods && Object.keys(S.data.tb_periods).length);        // the sample has trial balances too, but nothing can be added to it
   const needsReview = a => !st.mapping[a.name].section || (!st.touched.has(a.name) && a.confidence < 0.8);
   const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -899,7 +899,7 @@ function tbPane() {
       if (!st.mapping[a.name]) { st.mapping[a.name] = {section: a.section || '', group: a.group || '', line: a.line, ...(a.net ? {net: true} : {})}; st.rows.push({...a, debit: Number(a.debit), credit: Number(a.credit)}); }
       else { const r = st.rows.find(x => x.name === a.name); r.debit += Number(a.debit); r.credit += Number(a.credit); }
     }
-    st.period = p.period_guess || ''; st.mode = canAdd ? 'add' : 'new'; st.title = canAdd || S.data.tb_periods ? S.ws.title : (S.data.client_name && !S.ws.demo ? S.data.client_name : 'My company');
+    st.period = p.period_guess || ''; st.mode = canAdd ? 'add' : 'new'; st.title = canAdd || (S.data.tb_periods && !S.ws.demo) ? S.ws.title : (S.data.client_name && !S.ws.demo ? S.data.client_name : 'My company');
     st.basis = p.cumulative_hint && p.cumulative_hint.likely ? 'ytd' : 'month';
     st.multi = !!p.multi;
     if (st.multi) { st.picked = new Set(p.periods.map(x => x.period)); st.adjs = []; st.gross = true; st.title = canAdd ? S.ws.title : (S.data.client_name && !S.ws.demo ? S.data.client_name : 'My company'); }
