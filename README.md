@@ -17,11 +17,11 @@ Open-source financial reporting and analytics, an alternative to Fathom, Syft an
 - **Variance analysis** — actual vs budget, prior period, year-over-year, forecast.
 - **Parquet snapshots + DuckDB** — queryable data lake, idempotent sync.
 - **MIS workbook builder** — multi-sheet Excel (Income, Expenses, Balance Sheet, Cash Flow, Ratios) with config-driven head mapping.
-- **Board packs** — PDF and PowerPoint with embedded charts and AI commentary.
+- **Board packs** — simple PDF and PowerPoint files built from text you supply, through the legacy API at `/`, the MCP server and the `report board_pack` CLI. They are not connected to the `/insights` app yet: there, use the Reports page (print to PDF) and the MIS workbook.
 - **Data lineage** — drill-down from KPI to source transaction, persisted to Parquet.
 - **AI integration** — AI proposes (commentary, SQL, anomaly narrative); code executes. No AI-generated numbers. Configure a provider in **AI settings** in the app; AI is off by default.
 - **MCP server** — exposes reporting tools to AI agents.
-- **Web app** — the local `/insights` app (sign-in, budget vs actual, MIS pack, review trail), plus a legacy React dashboard at `/`.
+- **Web app** — the local `/insights` app (budget vs actual, balance sheet and cash flow from trial balances, MIS pack, review trail; no sign-in, it only listens on this computer), plus a legacy React dashboard at `/`.
 - **CLI** — serve, verify, ingest, query, kpi, report.
 
 ## Quick start
@@ -42,23 +42,26 @@ views from a sidebar. All figures are computed by code (`Decimal`), never by an 
 
 **No login.** This is a single-user app: your data stays on your computer, so there are no accounts, passwords or roles. The server listens on
 `127.0.0.1` only (keep it that way, since nothing asks for a password), and requests that another website's page tries to make are refused.
-The review log records actions under the name `me`; set `YORAITO_USER='Asha'` to use your own name. Because one person prepares and approves, the
+The review log records actions under the name you sign in to this computer with; set `YORAITO_USER='Asha'` to use a different name. Because one person prepares and approves, the
 sign-off screen says so honestly ("same person prepared and approved") instead of requiring a second approver.
 
-**AI assistant (OpenRouter).** An **AI assistant** switch sits at the bottom of the sidebar, off by default. Users just switch it on and a small round chat icon
+**AI assistant.** An **AI assistant** switch sits at the bottom of the sidebar, off by default. Users just switch it on and a small round chat icon
 appears at the bottom right. It answers questions about the app (how to upload a trial balance, what a page shows, how sign-off works), summarizes the report on screen,
 explains variances and checks, and answers general finance questions.
 
-The **key belongs to whoever runs the server**; users never type or see one. Copy `.env.example` to `.env` (git-ignored), put your key in it and start the server:
+On the desktop, click **AI settings** under the switch and choose a model: Ollama (on this computer, no key), OpenAI or any OpenAI-compatible service such as
+OpenRouter (base URL `https://openrouter.ai/api/v1`), or Anthropic. The key is saved only on this computer (`ai-settings.json` in the data folder) and never sent back
+to the browser. A hosted install can instead give the **server** an OpenRouter key, which then wins over AI settings: copy `.env.example` to `.env` (git-ignored), put
+your key in it and start the server:
 
 ```
 OPENROUTER_API_KEY=sk-or-...            # required for the assistant
 OPENROUTER_MODEL=your-model-id          # required: any OpenRouter model name
 ```
 
-A real environment variable wins over the `.env` file; with Docker, `docker compose` passes both through. Without a key and model the switch says "Not set up" and explains what to do.
+A real environment variable wins over the `.env` file; with Docker, `docker compose` passes both through. Without either, the switch says "Not set up" and opens AI settings.
 The assistant never does the maths: the server rebuilds the figures from the saved report, sends the model a text summary of them, and tells it to quote only those numbers.
-What it says about the app itself (steps, button names, rules) comes from the app's own guide in `src/yoraito_reporting/knowledge/`: the sections that best match the question are retrieved and sent with it. Any figure in an answer that is not in the report is flagged under the answer. While it is on, a user's question, that summary and the retrieved guide sections go to OpenRouter and are billed to the server's key; switching it off stops that. How it works step by step, how it is evaluated (`python scripts/eval_assistant.py`) and how to extend it: [docs/AI_ASSISTANT.md](docs/AI_ASSISTANT.md).
+What it says about the app itself (steps, button names, rules) comes from the app's own guide in `src/yoraito_reporting/knowledge/`: the sections that best match the question are retrieved and sent with it. Any figure in an answer that is not in the report is flagged under the answer. While it is on, a user's question, that summary and the retrieved guide sections go to the chosen model (or OpenRouter, with a server key); switching it off stops that. How it works step by step, how it is evaluated (`python scripts/eval_assistant.py`) and how to extend it: [docs/AI_ASSISTANT.md](docs/AI_ASSISTANT.md).
 
 **What is in it**
 

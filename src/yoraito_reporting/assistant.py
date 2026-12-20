@@ -70,8 +70,13 @@ def load_env_file(*folders: Path) -> list[Path]:
 
 
 class AiSettings:
-    """Only the on/off switch is stored (``ai_settings.json`` in the data folder). The **key and model belong to the server**:
-    ``OPENROUTER_API_KEY`` and ``OPENROUTER_MODEL`` from the environment or a ``.env`` file. Users never type or see a key."""
+    """Only the on/off switch is stored here (``ai_settings.json`` in the data folder). The key and model come from one of two places:
+
+    - the server: ``OPENROUTER_API_KEY`` and ``OPENROUTER_MODEL`` from the environment or a ``.env`` file (a hosted install);
+    - the app's AI settings (``ai_config``, saved in the data folder from the AI settings dialog), which is the only way a desktop
+      user, who has no terminal, can set one up. The key is write-only there: the browser is told whether one is saved, never what.
+
+    The server's key wins when both are set."""
 
     def __init__(self, root: Path) -> None:
         self.path = Path(root) / "ai_settings.json"
@@ -94,14 +99,26 @@ class AiSettings:
         return (os.environ.get("OPENROUTER_API_KEY") or "").strip()
 
     def model(self) -> str:
-        return (os.environ.get("OPENROUTER_MODEL") or "").strip()
+        return (os.environ.get("OPENROUTER_MODEL") or "").strip() or (_saved_model() if not self.api_key() else "")
+
+    def uses_server_key(self) -> bool:
+        """The server set OpenRouter up (a hosted install): its key and model are used, not the app's AI settings."""
+        return bool(self.api_key())
+
+    def source(self) -> str | None:
+        """Where the assistant's model comes from: "server", "app" (AI settings), or None when neither is set up."""
+        if self.uses_server_key():
+            return "server" if (os.environ.get("OPENROUTER_MODEL") or "").strip() else None
+        return "app" if _saved_model() else None
 
     def enabled(self) -> bool:
         return bool(self._read().get("enabled"))
 
     def public(self) -> dict:
-        """What the browser may see: on or off, and whether the server has a key and model. Never the key."""
-        return {"enabled": self.enabled(), "configured": bool(self.api_key() and self.model()), "model": self.model()}
+        """What the browser may see: on or off, whether a model is set up and where from. Never the key."""
+        source = self.source()
+        return {"enabled": self.enabled(), "configured": source is not None, "model": self.model() if source else "",
+                "source": source}
 
     def update(self, *, enabled: bool) -> dict:
         with self._lock:
@@ -109,6 +126,17 @@ class AiSettings:
             data["enabled"] = bool(enabled)
             self._write(data)
         return self.public()
+
+
+def _saved_model() -> str:
+    """The model the app's AI settings resolve to, or "" when AI settings are off or empty."""
+    from . import ai
+    described = ai.describe_model()
+    return str(described.get("model") or "") if described.get("configured") else ""
+
+
+NOT_SET_UP = "The AI assistant has no model yet. Open AI settings (next to the AI assistant switch) and choose one."
+NO_SERVER_MODEL = "The AI assistant has no model set: the administrator needs to set OPENROUTER_MODEL (for example in a .env file) and restart."
 
 
 # -- what the assistant is told ------------------------------------------------------------------------------------
@@ -297,22 +325,44 @@ def _friendly(status: int, body: str) -> AssistantError:
     return AssistantError(table.get(status) or f"OpenRouter returned an error ({status}). {detail}".strip(), 502)
 
 
-def chat(settings: AiSettings, messages: Any, context: str, *, knowledge: str = "", opener: Any = None) -> str:
-    """Send the conversation to OpenRouter and return the reply text. ``knowledge`` is the retrieved part of the app's guide.
-    ``opener`` is for tests (replaces ``urllib.request.urlopen``)."""
+def _chat_saved(system: str, msgs: list[dict], llm_factory: Any = None) -> str:
+    """One turn through the model chosen in the app's AI settings (Ollama, OpenAI-compatible such as OpenRouter, or Anthropic)."""
+    from yoraito_core.llm import LLMError
+    from . import ai
+    llm = (llm_factory or ai.llm_from_env)()
+    if llm is None:
+        raise AssistantError(NOT_SET_UP, 400)
+    try:
+        result = llm.chat([{"role": "system", "content": system}] + msgs, temperature=0.2, max_tokens=MAX_REPLY_TOKENS)
+    except LLMError as exc:
+        raise AssistantError(f"The AI provider in AI settings returned an error: {str(exc)[:200]}. Check the key and model in AI settings.", 502) from None
+    except (OSError, TimeoutError):
+        raise AssistantError("Cannot reach the AI provider in AI settings. Check the connection (or that Ollama is running) and try again.", 502) from None
+    text = (getattr(result.message, "content", "") or "").strip()
+    if not text:
+        raise AssistantError("The model returned an empty answer. Try rephrasing.", 502)
+    return text
+
+
+def chat(settings: AiSettings, messages: Any, context: str, *, knowledge: str = "", opener: Any = None,
+         llm_factory: Any = None) -> str:
+    """Send the conversation to the model and return the reply text: OpenRouter when the server set ``OPENROUTER_API_KEY``, else
+    the model in the app's AI settings. ``knowledge`` is the retrieved part of the app's guide. ``opener`` and ``llm_factory`` are
+    for tests (they replace ``urllib.request.urlopen`` and ``ai.llm_from_env``)."""
     if not settings.enabled():
         raise AssistantError("The AI assistant is switched off. Turn it on in the sidebar.", 403)
+    msgs = _clean_messages(messages)
+    system = (SYSTEM_PROMPT + "\n\nAPP KNOWLEDGE (the app's own guide; the only source for how the app works):\n"
+              + (knowledge or "(nothing in the guide matched this question)") + "\n\nREPORT CONTEXT (computed by the app's code):\n" + context)
+    if not settings.uses_server_key():
+        return _chat_saved(system, msgs, llm_factory)
     key = settings.api_key()
-    if not key:
-        raise AssistantError("The AI assistant is not set up on this server yet: the administrator needs to set OPENROUTER_API_KEY (for example in a .env file) and restart.", 400)
     model = settings.model()
     if not model:
-        raise AssistantError("The AI assistant has no model set: the administrator needs to set OPENROUTER_MODEL (for example in a .env file) and restart.", 400)
-    msgs = _clean_messages(messages)
+        raise AssistantError(NO_SERVER_MODEL, 400)
     base = (os.environ.get("OPENROUTER_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
     payload = {"model": model, "max_tokens": MAX_REPLY_TOKENS, "temperature": 0.2,
-               "messages": [{"role": "system", "content": SYSTEM_PROMPT + "\n\nAPP KNOWLEDGE (the app's own guide; the only source for how the app works):\n"
-                  + (knowledge or "(nothing in the guide matched this question)") + "\n\nREPORT CONTEXT (computed by the app's code):\n" + context}] + msgs}
+               "messages": [{"role": "system", "content": system}] + msgs}
     req = urllib.request.Request(base + "/chat/completions", data=json.dumps(payload).encode("utf-8"), method="POST",
                                  headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                                           "HTTP-Referer": "http://localhost/yoraito-reporting", "X-Title": "yoraito-reporting"})

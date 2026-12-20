@@ -97,9 +97,10 @@ def llm_from_env(prefix: str = "YORAITO") -> LLM | None:
 
 def _opencode_transport(method: str, url: str, headers: dict, body: dict | None, timeout: float) -> tuple[int, dict]:
     import httpx
-    session_id = os.environ.get("AI_SESSION_ID") or "ses_df7c7cce9ffems7mgs6RMzYVWm"
     h = dict(headers or {})
-    h["x-opencode-session"] = session_id
+    session_id = (os.environ.get("AI_SESSION_ID") or "").strip()
+    if session_id:                                       # only when the user gives one: never a built-in session
+        h["x-opencode-session"] = session_id
     client = httpx.Client(trust_env=False, timeout=timeout)
     try:
         response = client.request(method, url, headers=h, json=body, timeout=timeout)
@@ -115,19 +116,11 @@ def _opencode_transport(method: str, url: str, headers: dict, body: dict | None,
 def llm_from_opencode() -> LLM | None:
     """Build a core LLM using OpenCode Go (DeepSeek) config, mirroring yoraito-dd.
 
-    Reads key from YORAITO_AI_KEY / OPENCODE_GO_API_KEY env, or ~/.local/share/opencode/auth.json.
+    Only when a key is set on purpose in YORAITO_AI_KEY or OPENCODE_GO_API_KEY. It does not read OpenCode's own saved login
+    (~/.local/share/opencode/auth.json): having OpenCode installed must not quietly turn AI on and send report data to it.
     Endpoint defaults to https://opencode.ai/inference/go/openai/v1, model deepseek-v4.1-flash.
     """
-    import json
-    from pathlib import Path
-    key = os.environ.get("YORAITO_AI_KEY") or os.environ.get("OPENCODE_GO_API_KEY")
-    if not key:
-        try:
-            auth = json.loads((Path.home() / ".local" / "share" / "opencode" / "auth.json").read_text())
-            entry = auth.get("opencode-go") or {}
-            key = entry.get("key") or entry.get("api_key")
-        except Exception:
-            key = None
+    key = (os.environ.get("YORAITO_AI_KEY") or os.environ.get("OPENCODE_GO_API_KEY") or "").strip()
     if not key:
         return None
     endpoint = os.environ.get("YORAITO_AI_ENDPOINT") or "https://opencode.ai/inference/go/openai/v1"

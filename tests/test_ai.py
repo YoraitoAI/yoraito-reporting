@@ -66,3 +66,35 @@ def test_as_callable():
               transport=lambda *a, **kw: (200, {"choices": [{"message": {"content": "hi"}}], "usage": {}}))
     call = as_callable(llm)
     assert call("prompt") == "hi"
+
+def test_opencode_fallback_needs_a_key_set_on_purpose(tmp_path, monkeypatch):
+    import json as _json
+    from yoraito_reporting import ai
+    auth = tmp_path / ".local" / "share" / "opencode"
+    auth.mkdir(parents=True)
+    (auth / "auth.json").write_text(_json.dumps({"opencode-go": {"key": "sk-opencode-login"}}), encoding="utf-8")
+    import pathlib
+    monkeypatch.setattr(pathlib.Path, "home", lambda: tmp_path)
+    assert ai.llm_from_opencode() is None                       # OpenCode's saved login is not used
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "sk-set-on-purpose")
+    assert ai.llm_from_opencode() is not None
+
+
+def test_opencode_transport_sends_no_built_in_session(monkeypatch):
+    import httpx
+    from yoraito_reporting import ai
+    seen = {}
+
+    class Client:
+        def __init__(self, **kw): pass
+        def request(self, method, url, headers=None, json=None, timeout=None):
+            seen.update(headers or {})
+            return httpx.Response(200, json={"ok": True})
+        def close(self): pass
+    monkeypatch.setattr(httpx, "Client", Client)
+    monkeypatch.delenv("AI_SESSION_ID", raising=False)
+    ai._opencode_transport("POST", "https://example.invalid/v1/chat/completions", {}, {}, 5)
+    assert "x-opencode-session" not in seen
+    monkeypatch.setenv("AI_SESSION_ID", "ses_mine")
+    ai._opencode_transport("POST", "https://example.invalid/v1/chat/completions", {}, {}, 5)
+    assert seen["x-opencode-session"] == "ses_mine"
