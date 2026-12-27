@@ -42,7 +42,7 @@ def _norm(text: str) -> str:
 
 # (pattern, section, group): evaluated in order on the ledger name; first match wins.
 NAME_RULES: list[tuple[re.Pattern, str, str]] = [(re.compile(p, _FLAG), s, g) for p, s, g in [
-    (r"interest on (fixed )?deposits?|interest (from|on) (bank|fd)|unreali[sz]ed gain|gain ?/ ?loss on|trusteeship|profit on sale", "income", "Other income"),
+    (r"interest (on|from) (fixed )?(deposits?|investments?)|interest (from|on) (bank|fd)|dividends? (on|from) investments?|unreali[sz]ed gain|gain ?/ ?loss on|trusteeship|profit on sale", "income", "Other income"),
     (r"brokerage|interest on tds|round(ing)? ?off|exchange (gain|loss)|unreali[sz]ed loss", "expense", "Admin"),
     (r"profit (and|&) loss|\bp ?& ?l\b (a/?c|account)|appropriation account", "equity", "Equity"),
     (r"accumulated|provision for (depreciation|doubtful|bad)|allowance for", "asset", "Fixed assets"),
@@ -56,10 +56,11 @@ NAME_RULES: list[tuple[re.Pattern, str, str]] = [(re.compile(p, _FLAG), s, g) fo
     (r"income tax|corporate tax|tax expense|current tax|deferred tax(?! liabilit| asset)", "expense", "Tax"),
     (r"salar|wage|payroll|bonus|staff|employee|provident|\bpf\b|\besi\b|gratuity|contractor|freelanc|consultant fee", "expense", "Employee cost"),
     (r"market|advertis|promotion|\bads?\b|\bevents?\b|trade show|sponsor|\bseo\b|social media|brand", "expense", "Marketing"),
-    (r"\brent\b|lease|electric|\bwater\b|power|utilit|maintenance|repairs?|cleaning|security (charge|service)", "expense", "Premises"),
+    (r"\brent\b|lease|electric|\bwater\b|power|utilit|maintenance|\bmtce\b|\bmaint\b|repairs?|cleaning|security (charge|service)", "expense", "Premises"),
     (r"software|subscription|saas|hosting|cloud|\bit (expense|cost)|internet|telephone|telecom|licen[cs]e|website", "expense", "Technology"),
-    (r"travel|conveyance|taxi|hotel|airfare|flight|fuel|vehicle (running|expense)", "expense", "Admin"),
-    (r"professional|legal|audit|accounting fee|bank charge|insurance|office (expense|supplies)|stationery|printing|postage|courier|training|donation|miscellaneous|general expense|sundry expense", "expense", "Admin"),
+    (r"travel|conveyance|taxi|hotel|airfare|flight|fuel|vehicle (running|expense)|mileage|lodging|\bmeals?\b|subsistence|per diem", "expense", "Admin"),
+    (r"professional|legal|audit|accounting fee|bank (service )?charges?|bank fees?|insurance|office (expense|supplies)|stationery|printing|postage|courier|training|donation|miscellaneous|general expense|sundry expense", "expense", "Admin"),
+    (r"\bsvcs?\b|\bservices\b|\bsupplies\b|service charges?", "expense", "Admin"),          # "Computer Systems Design Svc" is a bill, not a computer
     (r"payable|creditors?|borrowing|\bloans?\b|overdraft|accrued|accrual|provision|output (gst|vat|tax)|\bgst\b|\bvat\b|tax payable|\btds\b|duties|deferred (revenue|income)|unearned|advance from|customer deposits?", "liability", "Current liabilities"),
     (r"share capital|\bcapital\b|reserves?|retained|surplus|drawings|owner|equity|share premium|dividend", "equity", "Equity"),
     (r"\bcash\b|\bbank\b|petty|inventory|\bstock\b|investment", "asset", "Current assets"),
@@ -76,6 +77,20 @@ GROUP_HINTS: list[tuple[re.Pattern, str, str]] = [(re.compile(p, _FLAG), s, g) f
     (r"current liabilit|creditor|payable|duties|taxes|provision", "liability", "Current liabilities"), (r"loan|borrow|debt|non.?current liabilit", "liability", "Loans"),
     (r"capital|reserve|equity|surplus|retained", "equity", "Equity"),
 ]]
+
+
+DEFAULT_GROUP = {"income": "Revenue", "expense": "Other expenses", "asset": "Current assets", "liability": "Current liabilities", "equity": "Equity"}
+# every group this module proposes, and the section it belongs to: "Technology" is an expense group, never a revenue one
+SECTION_OF_GROUP: dict[str, str] = {**{g: s for _, s, g in NAME_RULES + GROUP_HINTS}, **{g: s for s, g in DEFAULT_GROUP.items()}, "Investments": "asset", "Loans": "liability"}
+
+
+def group_for(section: str | None, group: str | None) -> str:
+    """The group a ledger is reported under. A group of ours that belongs to another section (left behind when a person moved the
+    ledger from expenses to income) gives way to the section's default; a group a person typed themselves is kept."""
+    g = (group or "").strip()
+    if not g or SECTION_OF_GROUP.get(g, section) != section:
+        return DEFAULT_GROUP.get(section or "", "")
+    return g
 
 
 def _by_code(code: str) -> tuple[str, str] | None:
@@ -159,14 +174,29 @@ def propose_one(account: dict, saved: dict[str, dict] | None = None) -> dict:
     """``_propose_core`` plus a **sign guard**: a keyword match whose balance is on the unusual side (a "sales" ledger with a debit
     balance, an expense with a credit balance, an overdrawn bank) is not trusted. It keeps its proposal but drops below the
     confidence bar and is marked ``flag: "sign"``, so it is listed for a person to check. Reedai learned this the hard way
-    ("Professional fees" landed in revenue and corrupted profit). A choice a person already made is never second-guessed."""
+    ("Professional fees" landed in revenue and corrupted profit). A choice a person already made is never second-guessed.
+
+    A guess from the name or the file's group text is also checked against a numeric account code. When the balance is unusual for the
+    name's section but usual for the code's ("Licenses ... Fees" with a credit balance and a 4xxx code is income, not a software cost),
+    the code's section is proposed instead, still flagged ``sign``. When the code puts the ledger on the other statement (P&L against
+    balance sheet: "Computer ..." named like an asset under a 5xxx expense code), it is marked ``flag: "code"`` and left for a person."""
     r = _propose_core(account, saved)
     d, c = account.get("debit"), account.get("credit")
     if r["method"] == "saved" or d is None or c is None or not r["section"] or r["section"] == "ignore" or CONTRA.search(account["name"]):
         return r                                          # a contra account (accumulated depreciation) is meant to sit on the other side
     net = Decimal(str(d)) - Decimal(str(c))
-    unusual = (r["section"] in ("income", "liability", "equity") and net > 0) or (r["section"] in ("expense", "asset") and net < 0)
-    return {**r, "confidence": min(r["confidence"], 0.5), "flag": "sign"} if unusual else r
+    by_code = _by_code(str(r.get("code") or "").strip()) if r["method"] in ("name-rule", "group-hint") else None
+    if _unusual(r["section"], net):
+        if by_code and by_code[0] != r["section"] and not _unusual(by_code[0], net):
+            return {**r, "section": by_code[0], "group": by_code[1], "method": "code", "confidence": 0.5, "flag": "sign"}
+        return {**r, "confidence": min(r["confidence"], 0.5), "flag": "sign"}
+    if by_code and (by_code[0] in ("income", "expense")) != (r["section"] in ("income", "expense")):
+        return {**r, "confidence": min(r["confidence"], 0.5), "flag": "code"}
+    return r
+
+
+def _unusual(section: str, net: Decimal) -> bool:
+    return (section in ("income", "liability", "equity") and net > 0) or (section in ("expense", "asset") and net < 0)
 
 
 def propose(accounts: list[dict], saved: dict[str, dict] | None = None) -> list[dict]:
@@ -201,7 +231,7 @@ def build_statements(accounts: list[dict], mapping: dict[str, dict], gross: bool
         section = m.get("section")
         net = a["debit"] - a["credit"]
         line = (m.get("line") or a["name"]).strip()
-        group = (m.get("group") or "").strip() or defaults.get(section, "")
+        group = group_for(section, m.get("group")) if section in defaults else (m.get("group") or "").strip()
         if section == "ignore":
             ignored += 1
         elif section in ("income", "expense"):
