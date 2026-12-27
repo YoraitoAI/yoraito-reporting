@@ -254,6 +254,43 @@ def test_monthly_budget_is_matched_by_normalised_month_and_replaced_not_doubled(
     assert lines[0]["months"]["Aug-26"]["budget"] == 0                                                                    # the input is not changed
 
 
+# --- a ledger export of postings (Oklahoma OMES general ledger layout) --------------------------------------------------
+
+_GL_HEAD = ["AGENCYNBR", "AGENCYNAME", "LEDGER", "FISCAL_YEAR", "ACCOUNTING_PERIOD", "FUND_CODE", "ACCOUNT", "ACCTDESCR", "POSTED_TOTAL_AMT", "ROWID"]
+
+
+def _gl(rows):
+    return [_GL_HEAD] + [["38500", "Insurance Dept", "ACTUALS", "2026.0000", f"{per}.0000000", "1000", code, name, amt, f"r{i}"]
+                         for i, (per, code, name, amt) in enumerate(rows)]
+
+
+def test_a_ledger_export_is_read_by_account_and_netted():
+    grid = _gl([(4, "101000", "Cash - Combining Trial Balance", "-6761.75"), (4, "101000", "Cash - Combining Trial Balance", "9000.00"),
+                (4, "515360", "Computer Systems Design Svc", "22500.00"), (4, "428199", "Other Licenses, Permits  Fees", "-24738.25")])
+    res = tb.parse_trial_balance(grid)
+    assert res["layout"]["headers"] == {"name": "ACCTDESCR", "code": "ACCOUNT", "amount": "POSTED_TOTAL_AMT", "period": "ACCOUNTING_PERIOD"}
+    got = {a["name"]: (a["code"], a["debit"], a["credit"]) for a in res["accounts"]}
+    assert got["Cash - Combining Trial Balance"] == ("101000", Decimal("2238.25"), Decimal(0))      # one account, net, not two lines
+    assert got["Other Licenses, Permits Fees"] == ("428199", Decimal(0), Decimal("24738.25"))
+    assert len(res["accounts"]) == 3 and res["totals"]["balanced"]
+    assert any("4 rows were combined into 3 accounts" in w for w in res["warnings"])
+    assert not any("periods" in w for w in res["warnings"])
+
+
+def test_a_ledger_export_of_several_months_says_so():
+    res = tb.parse_trial_balance(_gl([(4, "101000", "Cash", "-100"), (5, "101000", "Cash", "-50"), (6, "400000", "Fees", "150")]))
+    assert any("covers 3 periods in column 'ACCOUNTING_PERIOD' (4, 5, 6)" in w for w in res["warnings"])
+
+
+def test_a_column_of_one_repeated_word_is_not_the_account_name():
+    grid = [["Ledger", "Account", "Amount"], ["ACTUALS", "Rent", "100"], ["ACTUALS", "Sales", "-100"]]
+    res = tb.parse_trial_balance(grid)
+    assert [a["name"] for a in res["accounts"]] == ["Rent", "Sales"]
+    plain = tb.parse_trial_balance([["Ledger", "Debit", "Credit"], ["Rent", "100", ""], ["Sales", "", "100"]])
+    assert [a["name"] for a in plain["accounts"]] == ["Rent", "Sales"]                              # one name column: unchanged
+    assert tb._role("budget amt") is None and tb._role("transaction amount") == "amount"
+
+
 # --- ledger names from a public-sector trial balance (Oklahoma Insurance Department, Oct-Dec 2025) ---------------------------
 
 def _p(name, code="", debit="0", credit="0"):
