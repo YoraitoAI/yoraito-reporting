@@ -455,7 +455,7 @@ async def api_tb_parse(file: UploadFile = File(...), strip_rollups: str = Form("
         hint = None
     return _json({"filename": file.filename, "period_guess": guess, "totals": res["totals"], "warnings": res["warnings"], "skipped": res["skipped"], "removed_rollups": res["removed_rollups"],
                   "layout": {"header_row": lay["header_row"], "headers": lay["headers"], "mode": lay["mode"], "notes": lay["notes"]}, "cumulative_hint": hint,
-                  "accounts": accounts, "sections": list(tb_mapping.SECTIONS)})
+                  "accounts": accounts, "sections": list(tb_mapping.SECTIONS), "section_groups": tb_mapping.SECTION_OF_GROUP})
 
 
 @router.post("/api/insights/tb/build")
