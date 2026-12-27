@@ -289,3 +289,53 @@ def test_a_column_of_one_repeated_word_is_not_the_account_name():
     plain = tb.parse_trial_balance([["Ledger", "Debit", "Credit"], ["Rent", "100", ""], ["Sales", "", "100"]])
     assert [a["name"] for a in plain["accounts"]] == ["Rent", "Sales"]                              # one name column: unchanged
     assert tb._role("budget amt") is None and tb._role("transaction amount") == "amount"
+
+
+# --- ledger names from a public-sector trial balance (Oklahoma Insurance Department, Oct-Dec 2025) ---------------------------
+
+def _p(name, code="", debit="0", credit="0"):
+    return tm.propose_one({"name": name, "code": code, "group": "", "debit": debit, "credit": credit})
+
+
+@pytest.mark.parametrize("name,code,debit,credit,section,group", [
+    ("Computer Systems Design Svc", "515360", "22500", "0", "expense", "Admin"),        # a bill for a service, not a computer
+    ("In-State Mileage-Motor Vehicle", "521110", "287.30", "0", "expense", "Admin"),     # not a vehicle
+    ("Mtce-Rep.-Equipment-Vendors", "533120", "555.33", "0", "expense", "Premises"),     # not equipment
+    ("Bank Service Charges", "531180", "20", "0", "expense", "Admin"),                   # not cash
+    ("Interest on Investments", "441105", "0", "8978.50", "income", "Other income"),     # not an investment
+    ("Out-of-State Lodging", "521260", "90", "0", "expense", "Admin"),
+])
+def test_expense_and_income_ledgers_are_not_placed_on_the_balance_sheet(name, code, debit, credit, section, group):
+    r = _p(name, code, debit, credit)
+    assert (r["section"], r["group"]) == (section, group)
+
+
+def test_an_income_balance_under_an_income_code_is_not_proposed_as_an_expense():
+    # "licence" reads like a software cost, but a credit balance under a 4xxx code says the department earns it
+    for name, code, credit in [("Other Licenses, Permits  Fees", "428199", "688910.42"), ("Insurance Agent License", "424601", "39502")]:
+        r = _p(name, code, "0", credit)
+        assert (r["section"], r["group"], r["flag"]) == ("income", "Revenue", "sign")
+        assert r["confidence"] < 0.8                                        # still listed for a person to check
+    assert _p("Software licence", "", "0", "500")["section"] == "expense"     # no code to go on: keep the name, flagged
+    assert _p("Software licence", "", "0", "500")["flag"] == "sign"
+
+
+def test_a_name_and_a_code_on_different_statements_need_a_person():
+    r = _p("Office Furniture  Equipment", "541110", "875", "0")               # small equipment expensed under a 5xxx code?
+    assert (r["section"], r["flag"]) == ("asset", "code") and r["confidence"] < 0.8
+    assert "flag" not in _p("Office Furniture  Equipment", "", "875", "0")    # no code, no disagreement
+    assert "flag" not in _p("Office equipment", "1510", "875", "0")           # the code agrees
+
+
+def test_a_group_left_behind_by_a_section_change_is_not_reported():
+    accounts = [{"name": "Licence fees", "debit": Decimal(0), "credit": Decimal(1000)},
+                {"name": "Hosting", "debit": Decimal(300), "credit": Decimal(0)},
+                {"name": "Grants", "debit": Decimal(0), "credit": Decimal(50)}]
+    stm = tm.build_statements(accounts, {"Licence fees": {"section": "income", "group": "Technology"},   # moved from expenses
+                                         "Hosting": {"section": "expense", "group": "Technology"},
+                                         "Grants": {"section": "income", "group": "Public grants"}})        # typed by a person
+    groups = {(ln["section"], ln["line"]): ln["group"] for ln in stm["pl"]}
+    assert groups[("income", "Licence fees")] == "Revenue"
+    assert groups[("expense", "Hosting")] == "Technology"
+    assert groups[("income", "Grants")] == "Public grants"
+    assert tm.group_for("income", "Other income") == "Other income" and tm.group_for("asset", "") == "Current assets"
