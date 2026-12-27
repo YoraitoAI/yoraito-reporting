@@ -462,7 +462,10 @@ function viewBS() {
   const prev = new Map((b.previous_lines || []).map(l => [l.section + '|' + l.line, Number(l.amount)]));
   const by = sec => b.lines.filter(l => l.section === sec), assets = by('asset'), liabs = by('liability'), eq = by('equity');
   const A = Number(b.totals.assets), L = Number(b.totals.liabilities), E = Number(b.totals.equity), diff = A - (L + E), profitIn = E - sumOf(eq);
-  const prevTotal = sec => b.previous_lines ? sumOf(b.previous_lines.filter(l => l.section === sec)) : null;
+  // the previous month's totals come from its own trial balance: its equity includes the profit not yet closed, as this month's does
+  const PT = b.previous_lines && b.previous_totals ? {asset: Number(b.previous_totals.assets), liability: Number(b.previous_totals.liabilities), equity: Number(b.previous_totals.equity)} : null;
+  const prevTotal = sec => !b.previous_lines ? null : PT ? PT[sec] : sumOf(b.previous_lines.filter(l => l.section === sec));
+  const prevProfitIn = PT ? PT.equity - sumOf(b.previous_lines.filter(l => l.section === 'equity')) : null;
   const block = (title, rows, extra) => {
     const groups = [...new Set(rows.map(r => r.group || 'Other'))], out = [];
     for (const g of groups) {
@@ -476,7 +479,8 @@ function viewBS() {
   };
   const head = el('thead', {}, el('tr', {}, el('th', {}, 'As at ' + b.period), el('th', {class: 'num'}, b.period), b.previous_lines ? el('th', {class: 'num'}, b.previous_period) : null, b.previous_lines ? el('th', {class: 'num'}, 'Change') : null));
   const subtotal = (t, v, p) => el('tr', {class: 'total'}, el('td', {}, el('b', {}, t)), el('td', {class: 'num'}, el('b', {}, fmt(v))), b.previous_lines ? el('td', {class: 'num'}, p == null ? '—' : fmt(p)) : null, b.previous_lines ? el('td', {class: 'num'}, p == null ? '' : signed(v - p)) : null);
-  const profitRow = Math.abs(profitIn) > 0.005 ? el('tr', {}, el('td', {style: 'padding-left:28px'}, 'Profit in the trial balance (not yet closed to equity)'), el('td', {class: 'num'}, fmt(profitIn)), b.previous_lines ? el('td', {class: 'num'}, '') : null, b.previous_lines ? el('td', {class: 'num'}, '') : null) : null;
+  const profitRow = Math.abs(profitIn) > 0.005 || Math.abs(prevProfitIn || 0) > 0.005 ? el('tr', {}, el('td', {style: 'padding-left:28px'}, 'Profit in the trial balance (not yet closed to equity)'), el('td', {class: 'num'}, fmt(profitIn)),
+    b.previous_lines ? el('td', {class: 'num'}, prevProfitIn == null ? '' : fmt(prevProfitIn)) : null, b.previous_lines ? el('td', {class: 'num'}, prevProfitIn == null ? '' : signed(profitIn - prevProfitIn)) : null) : null;
   const funding = [...liabs, ...eq].reduce((m, r) => m.set(r.group || 'Other', (m.get(r.group || 'Other') || 0) + Number(r.amount)), new Map());
   if (Math.abs(profitIn) > 0.005) funding.set('Profit for the period', profitIn);
   const owns = assets.reduce((m, r) => m.set(r.group || 'Other', (m.get(r.group || 'Other') || 0) + Number(r.amount)), new Map());
@@ -488,7 +492,9 @@ function viewBS() {
     el('div', {class: 'grid2'}, chartCard('What the business owns', 'Assets by group.', chartDonut(toItems(owns))), chartCard('How it is funded', 'Liabilities, equity and profit by group.', chartDonut(toItems(funding)))),
     el('div', {class: 'card'}, el('div', {class: 'row', style: 'margin-bottom:8px'}, el('h2', {class: 'grow'}, 'Balance sheet'), exportBtn((S.ws.active_id || 'report') + '-balance-sheet-' + b.period + '.csv',
         () => [['Section', 'Group', 'Line', b.period, ...(b.previous_lines ? [b.previous_period] : [])], ...b.lines.map(l => [l.section, l.group, l.line, l.amount, ...(b.previous_lines ? [prev.get(l.section + '|' + l.line) ?? ''] : [])]),
-          ['total', '', 'Profit in the trial balance', profitIn.toFixed(2)], ['total', '', 'Total assets', A.toFixed(2)], ['total', '', 'Total liabilities and equity', (L + E).toFixed(2)]])),
+          ['total', '', 'Profit in the trial balance', profitIn.toFixed(2), ...(b.previous_lines ? [prevProfitIn == null ? '' : prevProfitIn.toFixed(2)] : [])],
+          ['total', '', 'Total assets', A.toFixed(2), ...(b.previous_lines ? [prevTotal('asset').toFixed(2)] : [])],
+          ['total', '', 'Total liabilities and equity', (L + E).toFixed(2), ...(b.previous_lines ? [(prevTotal('liability') + prevTotal('equity')).toFixed(2)] : [])]])),
       el('div', {class: 'tablewrap'}, el('table', {}, head, el('tbody', {},
         ...block('Assets', assets), subtotal('Total assets', A, prevTotal('asset')),
         ...block('Liabilities', liabs), subtotal('Total liabilities', L, prevTotal('liability')),

@@ -37,6 +37,7 @@ _CODE = {"code", "account code", "a/c code", "ac code", "account no", "account n
 _GROUP = {"group", "account group", "category", "type", "account type", "class", "classification", "parent", "ledger group", "primary group", "head group"}
 _AMOUNT = {"amount", "balance", "closing balance", "net", "net balance", "closing", "closing bal", "net amount", "closing amount"}
 _SIDE = {"dr/cr", "dr cr", "drcr", "balance type", "side", "dr or cr"}
+_PERIOD = {"period", "accounting period", "fiscal period", "posting period", "month", "fiscal month", "acct period", "gl period"}
 _TOTAL_ROW = re.compile(r"^\s*((grand|net)\s+)?totals?\b|^\s*sub[\s-]?totals?\b|^\s*difference\b|^\s*diff\b|^\s*(opening|closing)\s+balance\s*$|^\s*check\b", re.I)
 
 
@@ -198,11 +199,32 @@ def _role(header: str) -> str | None:
         return "group"
     if header in _AMOUNT:
         return "amount"
+    if header in _PERIOD:
+        return "period"
     if header in ("dr", "debit", "debits") or "debit" in header:
         return "debit"
     if header in ("cr", "credit", "credits") or "credit" in header:
         return "credit"
+    # ledger exports name their columns more loosely: ACCTDESCR, "Account Desc", POSTED_TOTAL_AMT, "Transaction Amount"
+    if re.search(r"^(acct|account|ledger|gl)\s?(descr|desc|description|name|title)", header):
+        return "name"
+    if re.search(r"\b(amount|amt)$", header) and not re.search(r"budget|plan|forecast|encumb", header):
+        return "amount"
     return None
+
+
+def _pick_name(grid: list[list], header_row: int, candidates: list[int]) -> tuple[int, int | None]:
+    """(name column, code column or None) when more than one header reads as the account name ("LEDGER" and "ACCOUNT" and "ACCTDESCR"
+    in a ledger export). The name is the column with the most different **words** under it: "ACTUALS" on every row is the ledger's type,
+    and a column of numbers (101000, 511110) is the account code."""
+    body = grid[header_row:header_row + 2000]
+    def stats(j: int) -> tuple[int, int]:
+        vals = [str(r[j]).strip() for r in body if j < len(r) and r[j] not in (None, "") and str(r[j]).strip()]
+        words = {v for v in vals if not re.fullmatch(r"[\d.\-\s]+", v)}
+        return len(words), len(set(vals))
+    name = max(candidates, key=lambda j: (stats(j)[0], -candidates.index(j)))
+    numeric = [j for j in candidates if j != name and stats(j)[0] == 0 and stats(j)[1] > 1]
+    return name, (numeric[0] if numeric else None)
 
 
 def detect_layout(grid: list[list]) -> dict:
@@ -221,7 +243,11 @@ def detect_layout(grid: list[list]) -> dict:
                     return None
                 closing = [c for c in cols if re.search(r"closing|ending|end|bal", _norm_header(row[c]))]
                 return (closing or cols)[-1] if role in ("debit", "credit", "amount") and len(cols) > 1 else cols[0]
-            cols = {role: pick(role) for role in ("name", "code", "group", "debit", "credit", "amount", "side")}
+            cols = {role: pick(role) for role in ("name", "code", "group", "debit", "credit", "amount", "side", "period")}
+            if len(found["name"]) > 1:
+                cols["name"], code = _pick_name(grid, i + 1, found["name"])
+                if cols.get("code") is None and code is not None:
+                    cols["code"] = code
             cols = {k: v for k, v in cols.items() if v is not None}
             mode = "debit_credit" if "debit" in cols and "credit" in cols else ("amount_side" if "side" in cols else "amount")
             notes = [f"{role} columns were found more than once; used '{row[cols[role]]}'" for role in ("debit", "credit", "amount") if len(found.get(role, [])) > 1]
@@ -297,6 +323,34 @@ def parse_trial_balance(grid: list[list], layout: dict | None = None, strip_roll
                          "name": name, "group": re.sub(r"\s+", " ", str(_cell(row, cols.get("group")) or "")).strip(), "debit": dr, "credit": cr})
     if not accounts:
         raise TrialBalanceError("The table was found but it has no accounts with a balance.")
+    # a ledger export lists each posting: the same code and name on many rows. A trial balance never lists one account code twice, so
+    # those rows are one account, netted (left as separate debit and credit lines, cash would show on both sides of a gross balance sheet)
+    keyed: dict[tuple[str, str], dict] = {}
+    for a in accounts:
+        if a["code"]:
+            k = (a["code"], a["name"].lower())
+            if k in keyed:
+                keyed[k]["_rows"] += 1
+                keyed[k]["debit"] += a["debit"]
+                keyed[k]["credit"] += a["credit"]
+                continue
+            keyed[k] = a
+            a["_rows"] = 1
+    if any(a.get("_rows", 1) > 1 for a in accounts):
+        before = len(accounts)
+        merged = []
+        for a in accounts:
+            if a.get("_rows", 1) > 1:
+                net = a["debit"] - a["credit"]
+                a["debit"], a["credit"] = (q2(net), Decimal(0)) if net >= 0 else (Decimal(0), q2(-net))
+            if a.get("_rows") or not a["code"]:
+                merged.append(a)
+        accounts = [{k: v for k, v in a.items() if k != "_rows"} for a in merged if a["debit"] or a["credit"]]
+        warnings.append(f"{before:,} rows were combined into {len(accounts):,} accounts because rows with the same account code and name are one account "
+                        "(this looks like a ledger export of postings rather than a trial balance). Each account shows its net balance.")
+    else:
+        for a in accounts:
+            a.pop("_rows", None)
     removed: list[str] = []
     tol = Decimal("0.5")
     dr0, cr0 = sum((a["debit"] for a in accounts), Decimal(0)), sum((a["credit"] for a in accounts), Decimal(0))
@@ -317,6 +371,15 @@ def parse_trial_balance(grid: list[list], layout: dict | None = None, strip_roll
     dupes = sorted(k for k, v in counts.items() if v > 1)
     if dupes:
         warnings.append(f"{len(dupes)} account name(s) appear more than once and are mapped together: {', '.join(dupes[:4])}.")
+    if cols.get("period") is not None:                                     # a ledger export of a quarter is several months added together
+        def _p(v: Any) -> str:
+            t = str(v).strip()
+            return str(int(Decimal(t))) if re.fullmatch(r"-?\d+(\.0+)?", t) else t
+        periods = sorted({_p(_cell(r, cols["period"])) for r in grid[layout["header_row"]:] if _cell(r, cols["period"]) not in (None, "") and str(_cell(r, cols["period"])).strip()},
+                         key=lambda t: (len(t), t))
+        if len(periods) > 1:
+            warnings.append(f"This file covers {len(periods)} periods in column '{layout['headers'].get('period')}' ({', '.join(periods[:6])}{' ...' if len(periods) > 6 else ''}) "
+                            "and their amounts were added together. A trial balance is for one period: upload each period on its own, unless this is meant as one total.")
     debit, credit = sum((a["debit"] for a in accounts), Decimal(0)), sum((a["credit"] for a in accounts), Decimal(0))
     diff = debit - credit
     if abs(diff) > Decimal("0.5"):

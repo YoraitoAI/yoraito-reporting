@@ -459,3 +459,20 @@ def test_every_cash_flow_section_adds_up_on_screen():
     for section in ("operating", "investing", "financing"):
         assert sum((r["amount"] for r in cf["rows"] if r["section"] == section), D(0)) == cf[section]
     assert any("moved into reserves" in r["label"] for r in cf["rows"])
+
+
+def test_the_previous_month_column_carries_that_months_profit(team):
+    # the previous column of the balance sheet summed only the equity ledgers, so its equity left out the profit not yet closed
+    # and the previous month looked unbalanced (Oklahoma Insurance Dept: assets 3,379,909.34 against equity 0.00)
+    c = team["preparer"]
+    for i, mon in enumerate(("Jul-26", "Aug-26")):
+        assert build_tb(c, parse_tb(c, sample_tb(c, mon), f"tb-{mon.lower()}.csv").json(), **({"mode": "add"} if i else {})).status_code == 201
+    data = c.get("/api/insights/workspace").json()["data"]
+    b = c.post("/api/insights/analyze", json={**data, "period_months": ["Aug-26"]}).json()["balance_sheet"]
+    jul = c.post("/api/insights/analyze", json={**data, "period_months": ["Jul-26"]}).json()["balance_sheet"]
+    assert b["previous_period"] == "Jul-26" and b["previous_totals"] == jul["totals"]
+    pt = {k: Decimal(str(v)) for k, v in b["previous_totals"].items() if k in ("assets", "liabilities", "equity")}
+    ledgers = sum((Decimal(str(x["amount"])) for x in b["previous_lines"] if x["section"] == "equity"), Decimal(0))
+    assert pt["equity"] != ledgers                                         # July's own profit is in its equity
+    assert abs(pt["assets"] - pt["liabilities"] - pt["equity"]) <= Decimal("0.5")
+    assert jul["previous_totals"] is None

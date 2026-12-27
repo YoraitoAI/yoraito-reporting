@@ -245,7 +245,8 @@ def run_analysis(data: dict) -> dict:
         earlier = [k for k in tbp if trial_balance.month_key(k) < trial_balance.month_key(cur_key)]
         prev = tbp.get(max(earlier, key=trial_balance.month_key)) if earlier else None
         out["balance_sheet"] = {"period": cur_key, "lines": cur["bs_lines"], "totals": cur["balance_sheet"], "basis": cur.get("basis", "month"),
-                                "previous_period": max(earlier, key=trial_balance.month_key) if earlier else None, "previous_lines": prev["bs_lines"] if prev and prev.get("bs_lines") else None}
+                                "previous_period": max(earlier, key=trial_balance.month_key) if earlier else None, "previous_lines": prev["bs_lines"] if prev and prev.get("bs_lines") else None,
+                                "previous_totals": prev.get("balance_sheet") if prev and prev.get("bs_lines") else None}   # its equity includes that month's profit
         if prev and prev.get("bs_lines"):
             out["cash_flow"] = {"period": cur_key, "previous_period": out["balance_sheet"]["previous_period"],
                                 **cashflow.indirect_cash_flow(prev["bs_lines"], cur["bs_lines"], cur.get("period_profit", 0), cur.get("depreciation", 0),
