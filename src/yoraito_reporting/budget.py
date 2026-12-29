@@ -159,6 +159,9 @@ def _find_header_row(rows: list[tuple]) -> int:
     return 0
 
 
+_CODE_CELL = re.compile(r"^\s*(\d{3,}\s*-?\s*[A-Za-z]?|n\s*[./]?\s*a\.?)\s*$", re.IGNORECASE)      # an account code stored as text ("70053 I", "NA") is not a name
+
+
 def _name_column(rows: list[tuple], header_idx: int, before: int) -> int:
     """The line-name column is not always the first: a code/ID column may precede it. Pick the most text-like one."""
     if before <= 1:
@@ -171,7 +174,7 @@ def _name_column(rows: list[tuple], header_idx: int, before: int) -> int:
             if col >= len(row) or row[col] is None or str(row[col]).strip() == "":
                 continue
             total += 1
-            texty += not isinstance(row[col], (int, float))
+            texty += not isinstance(row[col], (int, float)) and not _CODE_CELL.match(str(row[col]))
         score = texty / total if total else 0.0
         if score > best_score:
             best, best_score = col, score
@@ -185,43 +188,85 @@ def _banner(row: tuple) -> str | None:
     return None
 
 
+_KIND = {"budget": re.compile(r"\bbudget", re.IGNORECASE), "actual": re.compile(r"\bactuals?\b", re.IGNORECASE)}
+_SUBTOTAL = re.compile(r"^sub[\s-]?totals?$", re.IGNORECASE)
+_TAX_ROW = re.compile(r"^((current|income|deferred) tax|tax expense)$", re.IGNORECASE)
+
+
+def kind_columns(rows: list[tuple], header_idx: int, kind: str) -> dict[int, str]:
+    """``{column: month}`` of the "budget" or "actual" columns when each month spans several (Budget | Actual | Variance on the row below).
+
+    A month heading holds until the next heading, so a "YTD" block after the last month is not taken for that month."""
+    if header_idx + 1 >= len(rows):
+        return {}
+    out, month = {}, None
+    header, sub = rows[header_idx], rows[header_idx + 1]
+    for i, cell in enumerate(sub):
+        head = header[i] if i < len(header) else None
+        if head is not None and str(head).strip():
+            month = _month_label(head)
+        if month and cell is not None and _KIND[kind].search(str(cell)) and month not in out.values():
+            out[i] = month
+    return out
+
+
 def _parse_sheet(rows: list[tuple]) -> list[dict]:
     if not rows:
         return []
     header_idx = _find_header_row(rows)
     header = rows[header_idx]
-    month_cols = [i for i, c in enumerate(header) if _month_label(c)]
+    labels = kind_columns(rows, header_idx, "budget") or {i: _month_label(c) for i, c in enumerate(header) if _month_label(c)}
+    month_cols = list(labels)
     if not month_cols:
         return []
     name_col = _name_column(rows, header_idx, month_cols[0])
-    labels = {i: _month_label(header[i]) for i in month_cols}
     merged: dict[str, dict[str, Decimal]] = {}
+    codes: dict[str, list] = {}
+    headings: dict[str, str] = {}
+    waiting: list[str] = []                # lines since the last subtotal: the subtotal's label is their heading
+    tax_only = False
     for row in rows[header_idx + 1:]:
         if not row:
             continue
         banner = _banner(row)
         if banner is not None:
             if any(k in banner.lower() for k in _SECTION_BOUNDARY):
-                break                      # left the itemised P&L (capex, cash flow ...) for good
+                if "summary" not in banner.lower():
+                    break                  # left the itemised P&L (capex, cash flow ...) for good
+                tax_only = True            # a P&L summary repeats the lines above, but it is where the tax budget is
+            if any(c is not None and _SUBTOTAL.match(str(c).strip()) for c in row[:name_col]):
+                waiting.clear()
             continue
-        if any(c is not None and str(c).strip().lower() in ("sub total", "subtotal", "sub-total")
-               for i, c in enumerate(row) if i != name_col):
+        if any(c is not None and _SUBTOTAL.match(str(c).strip()) for i, c in enumerate(row) if i != name_col):
+            for n in waiting:
+                headings.setdefault(n, str(row[name_col] or "").strip() if name_col < len(row) else "")
+            waiting.clear()
             continue                       # an aggregate of the lines above it, not a line of its own
         if name_col >= len(row) or row[name_col] is None or not str(row[name_col]).strip():
             continue
         name = str(row[name_col]).strip()
+        if tax_only and not _TAX_ROW.match(name):
+            continue
         amounts = {}
         for i, label in labels.items():
             if i < len(row) and row[i] is not None:
                 try:
-                    amounts[label] = abs(to_decimal(row[i]))        # a budget is a magnitude; some templates enter costs as negatives
+                    amounts[label] = to_decimal(row[i])
                 except ValueError:
                     continue
         if amounts:
             slot = merged.setdefault(name, {})
             for label, v in amounts.items():
                 slot[label] = slot.get(label, Decimal(0)) + v       # one description repeated over several codes is one line
-    return [{"line": name, "amounts": amounts} for name, amounts in merged.items()]
+            codes.setdefault(name, []).extend(str(c).strip() for c in row[:name_col] if c is not None and str(c).strip())
+            waiting.append(name)
+    if any(n.lower() == "current tax" for n in merged):
+        merged = {n: a for n, a in merged.items() if n.lower() != "tax expense"}       # the total of current and deferred tax
+    credit = {n for n in merged if n.lower() == "deferred tax"}                         # the one budget line that is often a real negative (a credit) ...
+    if any(v < 0 for n, a in merged.items() if n not in credit for v in a.values()):
+        credit = set()                                                                  # ... unless this template enters its costs as negatives
+    merged = {n: a if n in credit else {m: abs(v) for m, v in a.items()} for n, a in merged.items()}      # a budget is a magnitude
+    return [{"line": name, "amounts": amounts, "codes": codes.get(name, []), "heading": headings.get(name, "")} for name, amounts in merged.items()]
 
 
 def parse_budget_workbook(source: str | Path | bytes) -> list[dict]:
@@ -235,15 +280,20 @@ def parse_budget_workbook(source: str | Path | bytes) -> list[dict]:
     handle = io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source
     wb = openpyxl.load_workbook(handle, data_only=True, read_only=True)
     try:
-        candidates = []
+        candidates, marked = [], []
         for name in wb.sheetnames:
-            parsed = _parse_sheet(list(wb[name].iter_rows(min_row=1, max_row=2000, max_col=100, values_only=True)))
+            grid = list(wb[name].iter_rows(min_row=1, max_row=2000, max_col=100, values_only=True))
+            parsed = _parse_sheet(grid)
             if parsed:
                 candidates.append((name, parsed))
+                if kind_columns(grid, _find_header_row(grid), "budget"):
+                    marked.append((name, parsed))
     finally:
         wb.close()
     if not candidates:
         return []
+    if marked:                              # a sheet that says which columns are the budget beats one that only has months (a trial balance)
+        return max(marked, key=lambda nr: len(nr[1]))[1]
     longest = max(len(rows) for _, rows in candidates)
     named = [(n, r) for n, r in candidates if "budget" in n.lower() and len(r) >= longest * 0.8]
     return (max(named, key=lambda nr: len(nr[1])) if named else max(candidates, key=lambda nr: len(nr[1])))[1]

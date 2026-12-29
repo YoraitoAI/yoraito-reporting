@@ -26,7 +26,7 @@ from typing import Any
 from .budget import q2
 from .trial_balance import MAX_ROWS, TrialBalanceError, _TOTAL_ROW, _label, _MONTH_WORD, month_key, normalize_month, parse_amount
 
-_GRAND_TOTAL = re.compile(r"^\s*grand\s+totals?\b", re.IGNORECASE)
+_GRAND_TOTAL = re.compile(r"^\s*(grand\s+totals?\b|totals?\s*:?\s*$)", re.IGNORECASE)          # a plain "Total" too: only a balanced one ends the table
 MAX_HEADER_ROWS = 30
 TOLERANCE = Decimal("0.01")
 _DEBIT, _CREDIT = {"debit", "dr", "dr."}, {"credit", "cr", "cr."}

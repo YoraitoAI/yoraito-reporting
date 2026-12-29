@@ -838,14 +838,15 @@ function viewData() {
       const f = file.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); fd.append('actual_names', JSON.stringify(S.data.lines.map(l => l.line)));
       let r; try { r = await api('/api/insights/budget/upload', {method: 'POST', form: fd}); } catch (e) { out.replaceChildren(errorBox(e.message)); return; }
       const sel = new Map(), monthBoxes = r.months.map(m => el('label', {class: 'inline'}, el('input', {type: 'checkbox', checked: true, value: m}), m));
-      out.replaceChildren(el('div', {class: 'banner info'}, `Found ${r.rows.length} budget row(s) across ${r.months.length} month(s). Check the proposed matches, then apply. Nothing is saved until you do.`),
-        el('div', {class: 'tablewrap'}, el('table', {}, el('thead', {}, el('tr', {}, ['Budget row', 'Match to your line', 'Confidence'].map(h => el('th', {}, h)))), el('tbody', {}, r.proposals.map(p => {
+      const empty = new Set(r.rows.filter(x => !Object.values(x.amounts).some(v => Number(v))).map(x => x.line)), shown = r.proposals.filter(p => !empty.has(p.budget_line)).sort((x, y) => !!x.match - !!y.match), open = shown.filter(p => !p.match).length;
+      out.replaceChildren(el('div', {class: 'banner ' + (open ? 'warn' : 'info')}, `Found ${shown.length} budget row(s) across ${r.months.length} month(s)` + (empty.size ? ` (${empty.size} more have no amount)` : '') + '. ' + (open ? `${open} could not be matched: choose a line for them, or they are left out of the budget. ` : '') + 'Check the proposed matches, then apply. Nothing is saved until you do.'),
+        el('div', {class: 'tablewrap'}, el('table', {}, el('thead', {}, el('tr', {}, ['Budget row', 'Match to your line', 'Confidence'].map(h => el('th', {}, h)))), el('tbody', {}, shown.map(p => {
           const s = el('select', {}, el('option', {value: ''}, '— skip —'), ...S.data.lines.map(l => el('option', {value: l.line, selected: l.line === p.match}, l.line))); sel.set(p.budget_line, s);
           return el('tr', {}, el('td', {}, p.budget_line, p.shared_with.length ? el('div', {class: 'hint'}, 'shares a target with: ' + p.shared_with.join(', ')) : null), el('td', {}, s), el('td', {}, p.method === 'none' ? 'no match' : `${p.method} (${Math.round(p.confidence * 100)}%)`)); })))),
         !S.data.lines.some(l => l.months) && r.months.length > 1 ? el('div', {style: 'margin-top:10px'}, el('b', {style: 'font-size:.88rem'}, 'Months to add up into the budget'), el('div', {class: 'row'}, ...monthBoxes),
           el('p', {class: 'hint'}, 'This report has one set of figures, so the budget is the total of the months you tick (for the months the report covers).')) : null,
         el('div', {style: 'margin-top:10px'}, el('button', {class: 'btn', onclick: async () => {
-          const confirmed = {}; for (const [k, s] of sel) if (s.value) confirmed[k] = s.value;
+          const confirmed = {}; for (const p of r.proposals) if (empty.has(p.budget_line) && p.match) confirmed[p.budget_line] = p.match; for (const [k, s] of sel) if (s.value) confirmed[k] = s.value;
           try {
             if (S.data.lines.some(l => l.months)) {                                       // a report with monthly figures: budgets go month by month
               const a = await api('/api/insights/budget/apply-monthly', {method: 'POST', body: {data: S.data, rows: r.rows, confirmed}});
@@ -908,7 +909,7 @@ function tbPane() {
     st.period = p.period_guess || ''; st.mode = canAdd ? 'add' : 'new'; st.title = canAdd || (S.data.tb_periods && !S.ws.demo) ? S.ws.title : (S.data.client_name && !S.ws.demo ? S.data.client_name : 'My company');
     st.basis = p.cumulative_hint && p.cumulative_hint.likely ? 'ytd' : 'month';
     st.multi = !!p.multi;
-    if (st.multi) { st.picked = new Set(p.periods.map(x => x.period)); st.adjs = []; st.gross = true; st.title = canAdd ? S.ws.title : (S.data.client_name && !S.ws.demo ? S.data.client_name : 'My company'); }
+    if (st.multi) { st.picked = new Set(p.periods.map(x => x.period)); st.adjs = []; st.fullIncome = !!p.full_income; st.gross = true; st.title = canAdd ? S.ws.title : (S.data.client_name && !S.ws.demo ? S.data.client_name : 'My company'); }
     if (keep) Object.assign(st, was);                                                     // re-reading the same file keeps what was typed, not the ledger choices
     st.onlyReview = st.rows.some(needsReview); drawAll();
   }
@@ -944,6 +945,7 @@ function tbPane() {
       const source = multi ? latest.accounts.map(a => ({name: a.name, debit: Number(a.debit), credit: Number(a.credit)})) : st.rows;
       for (const a of source) { const m = st.mapping[a.name] || {}, net = a.debit - a.credit;
         if (m.section === 'income') inc += -net; else if (m.section === 'expense') exp += net; else if (!m.section) { unplaced++; unplacedValue += Math.abs(net); } }
+      if (multi && st.fullIncome) { const f = p.full_income.totals.find(x => x.period === latest.period); if (f) { inc += Number(f.deducted); exp += Number(f.deducted); } }      // the same amount on both sides: profit does not move
       preview.replaceChildren(el('div', {class: 'kpis', style: 'margin:0'}, kpi('Income', num2(inc), multi ? 'preview: ' + latest.period : st.basis === 'ytd' ? 'year to date in this file' : 'preview'), kpi('Expenses', num2(exp), st.basis === 'ytd' ? 'year to date in this file' : 'preview'), kpi('Profit', num2(inc - exp), st.basis === 'ytd' ? 'year to date in this file' : 'preview', inc - exp >= 0 ? 'ok' : 'bad'),
         kpi('Not placed', String(unplaced), unplaced ? `${num2(unplacedValue)} left out until placed` : 'every ledger is placed', unplaced ? 'warn' : 'ok')));
     }
@@ -999,6 +1001,8 @@ function tbPane() {
               el('td', {}, x.period), el('td', {class: 'num'}, String(x.count)), el('td', {class: 'num'}, num2(x.debit)), el('td', {class: 'num'}, num2(x.credit)), el('td', {class: 'num'}, ok ? '—' : num2(eff)),
               el('td', {}, ok ? pill('ok', 'balanced') : el('button', {class: 'btn small sec', title: 'Fill the adjustment form below with the amount that would balance this month', onclick: () => prefill(x.period, eff)}, 'Adjust by ' + num2(Math.abs(eff)))));
           })))),
+        p.full_income ? el('div', {class: 'banner info'}, el('label', {class: 'inline'}, el('input', {type: 'checkbox', checked: st.fullIncome, onchange: e => { st.fullIncome = e.target.checked; drawAll(); }}), el('b', {}, ' Show full income')),
+          (f => el('div', {}, `“${p.full_income.ledger}” was booked after costs were deducted from it. The sheet “${p.full_income.sheet}” shows those costs, and they explain the difference in every month. ${f.period}: full income ${num2(f.full)} − deducted costs ${num2(f.deducted)} = ${num2(f.net)} in the trial balance. Ticked, the report shows the full income and lists those costs as expenses. Profit is the same either way.`))(p.full_income.totals[p.full_income.totals.length - 1])) : null,
         unbalanced.length ? el('div', {class: 'banner warn'}, `${unbalanced.map(x => x.period).join(', ')} ${unbalanced.length > 1 ? 'do' : 'does'} not balance. You can build it, but the balance-sheet check will fail and sign-off will stay blocked until it is fixed. If the system’s figures are right and the file was edited, record an adjusting entry below with the reason.`) : null,
         el('h3', {style: 'font-size:1rem;margin:16px 0 4px'}, 'Adjusting entries'),
         el('p', {class: 'muted', style: 'margin-bottom:8px;font-size:.88rem'}, 'What an accountant changes between the system’s trial balance and the reported figures. Each entry needs a month, a ledger, one side, an amount and a reason. It is added to that ledger before the statements are built, is kept with the report (who and when), and appears in the Excel pack.'),
@@ -1017,8 +1021,8 @@ function tbPane() {
       if (!periods.length) { toast('Tick at least one month to build.', true); return; }
       btn.disabled = true; btn.textContent = 'Building…';
       try {
-        const res = await api('/api/insights/tb/build-multi', {method: 'POST', body: {periods, adjustments: st.adjs.filter(a => st.picked.has(a.period)), title: st.title, mode: st.mode, presentation: st.gross ? 'gross' : 'net',
-          mapping: Object.fromEntries(Object.entries(st.mapping).map(([n, m]) => [n, {section: m.section, group: m.group, line: m.line, ...(m.net ? {net: true} : {})}])), ...(st.mode === 'add' ? {dataset_id: S.ws.active_id, expected_updated_at: S.ws.updated_at} : {})}});
+        const res = await api('/api/insights/tb/build-multi', {method: 'POST', body: {periods, adjustments: [...st.adjs, ...(st.fullIncome ? p.full_income.entries : [])].filter(a => st.picked.has(a.period)), title: st.title, mode: st.mode, presentation: st.gross ? 'gross' : 'net',
+          mapping: Object.fromEntries(Object.entries({...(st.fullIncome ? p.full_income.mapping : {}), ...st.mapping}).map(([n, m]) => [n, {section: m.section, group: m.group, line: m.line, ...(m.net ? {net: true} : {})}])), ...(st.mode === 'add' ? {dataset_id: S.ws.active_id, expected_updated_at: S.ws.updated_at} : {})}});
         const left = res.periods.filter(x => !x.balanced).map(x => x.period), unplaced = res.periods.reduce((a, x) => a + x.unmapped, 0);
         toast(`Built ${res.periods.length} month(s): ${res.periods.map(x => x.period).join(', ')}.` + (res.adjustments ? ` ${res.adjustments} adjusting entr${res.adjustments === 1 ? 'y' : 'ies'} applied.` : '') + (left.length ? ` Still out of balance: ${left.join(', ')}.` : '') + (unplaced ? ` ${unplaced} ledger placement(s) missing.` : ''));
         await loadWorkspace(); location.hash = '#/overview';

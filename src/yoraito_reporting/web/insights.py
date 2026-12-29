@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from yoraito_reporting import adjustments, analysis, assistant, auth, budget, cashflow, checks, executive_summary, health, knowledge, mis_pack, mis_report, revenue_fx, tally_tb, tb_mapping, trial_balance
+from yoraito_reporting import adjustments, analysis, assistant, auth, budget, budget_match, cashflow, checks, executive_summary, full_income, health, knowledge, mis_pack, mis_report, revenue_fx, tally_tb, tb_mapping, trial_balance
 from yoraito_reporting.datasets import DatasetError, DatasetStore
 from yoraito_reporting.events import EventLog
 from yoraito_reporting.review import ReviewError, ReviewStore, data_hash
@@ -398,7 +398,13 @@ async def api_budget_upload(file: UploadFile = File(...), actual_names: str = Fo
         raise HTTPException(status_code=422, detail=f"Could not read that file as an Excel workbook: {exc}") from None
     if not rows:
         raise HTTPException(status_code=422, detail="No budget table found: expected a row of month headings (like Apr-26) with a column of line names.")
-    return _json({"rows": rows, "proposals": budget.propose_matches(rows, [str(n) for n in names]),
+    store = _datasets()
+    active = store.active_id()
+    try:
+        lines = (store.get(active)["data"].get("lines") or []) if active else []
+    except DatasetError:
+        lines = []
+    return _json({"rows": rows, "proposals": budget_match.propose(rows, [str(n) for n in names], _mapping_store().get(), lines),
                   "months": sorted({m for r in rows for m in r["amounts"]})})
 
 
@@ -435,7 +441,7 @@ async def api_tb_parse(file: UploadFile = File(...), strip_rollups: str = Form("
         except trial_balance.TrialBalanceError:
             multi = None
         if multi and multi["periods"]:
-            return _json(_multi_parse_response(multi, file.filename or ""))
+            return _json({**_multi_parse_response(multi, file.filename or ""), "full_income": full_income.propose(raw, multi["periods"], multi["sheets"])})
     try:
         grid = trial_balance.read_grid(raw, file.filename or "")
         res = trial_balance.parse_trial_balance(grid, strip_rollups=strip_rollups.lower() != "false")
