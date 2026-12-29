@@ -12,7 +12,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font
 
 from yoraito_reporting import adjustments as adj
-from yoraito_reporting import mis_pack, tally_tb
+from yoraito_reporting import health, mis_pack, tally_tb
 from yoraito_reporting import tb_mapping as tm
 from yoraito_reporting.cashflow import indirect_cash_flow
 from yoraito_reporting.trial_balance import TrialBalanceError
@@ -476,3 +476,78 @@ def test_a_contra_account_on_the_credit_side_is_not_flagged_as_unusual():
     assert one["section"] == "asset" and "flag" not in one
     plain = tm.propose_one({"name": "Office Equipment", "code": "", "group": "Fixed Assets", "path": ["Fixed Assets"], "debit": D(0), "credit": D(5)})
     assert plain.get("flag") == "sign"                                                   # an ordinary asset with a credit balance still is
+
+
+# -- rows under the Grand Total, and tax and depreciation on lines of their own -------------------------------------
+
+def _with_rows_below(rows, total=None):
+    """The sample workbook with extra rows under its Grand Total; ``total`` overwrites the Grand Total's own figures."""
+    wb = load_workbook(io.BytesIO(tally_workbook()))
+    ws = wb.active
+    last = ws.max_row
+    assert ws.cell(row=last, column=1).value == "Grand Total"
+    for c, v in enumerate(total or [], 2):
+        ws.cell(row=last, column=c, value=v)
+    for r, values in enumerate(rows, last + 3):
+        for c, v in enumerate(values, 1):
+            ws.cell(row=r, column=c, value=v)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_workings_below_a_balanced_grand_total_are_left_out_and_named():
+    clean = tally_tb.parse(tally_workbook(), "x.xlsx")
+    r = tally_tb.parse(_with_rows_below([("Meeting - Domestic", 40, None, 60, None), ("Marketing - Domestic", 5, None, 7, None)]), "x.xlsx")
+    assert r["periods"] == clean["periods"] and all(p["balanced"] for p in r["periods"])
+    assert len(r["warnings"]) == 1 and "below the Grand Total" in r["warnings"][0]
+    assert "Meeting - Domestic" in r["warnings"][0] and "Marketing - Domestic" in r["warnings"][0]
+
+
+def test_a_grand_total_that_is_a_little_out_in_one_month_still_ends_the_table():
+    t = tally_tb.parse(tally_workbook(), "x.xlsx")["periods"]
+    total = [float(t[0]["debit"]), float(t[0]["credit"]), float(t[1]["debit"]), float(t[1]["credit"]) + 4.39]
+    r = tally_tb.parse(_with_rows_below([("Meeting - Domestic", 40, None, 60, None)], total), "x.xlsx")
+    assert not any(a["name"] == "Meeting - Domestic" for p in r["periods"] for a in p["accounts"])
+
+
+def test_ledgers_after_the_total_of_one_section_are_still_read():
+    r = tally_tb.parse(_with_rows_below([("Suspense", 40, None, 60, None)], [4100, None, 4400, None]), "x.xlsx")
+    assert any(a["name"] == "Suspense" for a in r["periods"][0]["accounts"]) and not any("below the Grand Total" in w for w in r["warnings"])
+
+
+MISC = ["Indirect Expenses", "40010-Miscellaneous Expenses"]
+
+
+def _acc(name, debit="10", credit="0"):
+    return {"name": name, "code": "", "group": " > ".join(MISC), "path": MISC, "debit": D(debit), "credit": D(credit)}
+
+
+def test_tax_and_depreciation_get_their_own_lines_and_their_neighbours_do_not():
+    got = {p["name"]: (p["line"], p["group"]) for p in tm.propose([_acc(n) for n in ("40012-Depreciation", "Income Tax", "Deferred Tax", "40011-Bank Charges", "Income tax consultancy fees", "Interest on income tax")])}
+    assert got["40012-Depreciation"] == ("40012-Depreciation", "Depreciation")
+    assert got["Income Tax"] == ("Income Tax", "Tax") and got["Deferred Tax"] == ("Deferred Tax", "Tax")
+    assert {got[n][0] for n in ("40011-Bank Charges", "Income tax consultancy fees", "Interest on income tax")} == {MISC[1]}
+
+
+def test_a_remembered_sub_group_line_for_tax_gives_way_but_a_line_a_person_chose_is_kept():
+    saved = {"income tax": {"section": "expense", "group": "Tax", "line": MISC[1]}, "deferred tax": {"section": "expense", "group": "Tax", "line": "My tax line"},
+             "40011 bank charges": {"section": "expense", "group": "Admin", "line": MISC[1]}}
+    got = {p["name"]: p["line"] for p in tm.propose([_acc("Income Tax"), _acc("Deferred Tax"), _acc("40011-Bank Charges")], saved)}
+    assert got == {"Income Tax": "Income Tax", "Deferred Tax": "My tax line", "40011-Bank Charges": MISC[1]}
+
+
+def test_a_ledger_equal_to_the_next_one_across_a_blank_row_is_not_a_group():
+    months = 4
+    same, own = [D(375), D(322), D(393), D(311)], [D(0), D(322), D(393), D(311)]                  # equal in three months of four, with an unused ledger in between
+    rows = [{"name": n, "row": i, "dr": v, "cr": [D(0)] * months} for i, (n, v) in enumerate(
+        [("Travel", [a + b for a, b in zip(same, own)]), ("50014 A", same), ("50016 unused", [D(0)] * months), ("50015 B", own)])]
+    spans, off = tally_tb._hierarchy(rows, months)
+    assert spans == {0: 3} and off == {}
+
+
+def test_deferred_tax_counts_as_tax_in_the_scorecard_inputs():
+    rows = [{"section": "income", "group": "Revenue", "line": "Fees", "actual": D(1000)}, {"section": "expense", "group": "Tax", "line": "Income Tax", "actual": D(200)},
+            {"section": "expense", "group": "Tax", "line": "Deferred Tax", "actual": D(-50)}, {"section": "expense", "group": "Admin", "line": "Rates and Taxes", "actual": D(10)}]
+    got = health.pl_inputs(rows)[0]
+    assert got["tax"] == D(150) and got["operating_expenses"] == D(10)

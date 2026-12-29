@@ -16,7 +16,7 @@ One trial balance file is one month: the month's movement on income and expense 
 If your accounting system only exports year-to-date (YTD) or cumulative figures, say so after uploading (the app also suggests it when the numbers look cumulative) and pick the month your financial year starts. Each month is then worked out as this file less the earlier months of the same year.
 
 ## Tally multi-month trial balance
-An Excel export from Tally with several months side by side (split header, nested group rows, junk characters) is read in one go. Each ledger is placed from its group path and each month shows whether it balances. Group subtotal rows that would double-count are removed only when that is what makes the file balance, and you can switch that off.
+An Excel export from Tally with several months side by side (split header, nested group rows, junk characters) is read in one go. Each ledger is placed from its group path and each month shows whether it balances. Group subtotal rows that would double-count are removed only when that is what makes the file balance, and you can switch that off. Reading stops at a balanced Grand Total: rows below it (an accountant's workings that repeat ledgers above) are left out and named in a warning. Income tax, deferred tax and depreciation get lines of their own even when the books keep them inside another group.
 
 ## Adjusting entries
 If a month does not balance, an accountant can record an adjusting entry: month, ledger, side (debit or credit), amount and a mandatory reason. The button "Adjust by" next to an unbalanced month fills the form with the amount that would balance it. Adjustments are kept with the report and appear in the MIS pack.

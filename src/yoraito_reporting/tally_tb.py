@@ -26,6 +26,7 @@ from typing import Any
 from .budget import q2
 from .trial_balance import MAX_ROWS, TrialBalanceError, _TOTAL_ROW, _label, _MONTH_WORD, month_key, normalize_month, parse_amount
 
+_GRAND_TOTAL = re.compile(r"^\s*grand\s+totals?\b", re.IGNORECASE)
 MAX_HEADER_ROWS = 30
 TOLERANCE = Decimal("0.01")
 _DEBIT, _CREDIT = {"debit", "dr", "dr."}, {"credit", "cr", "cr."}
@@ -176,6 +177,28 @@ def _dec(cell: Any) -> Decimal:
 MATCH_SHARE = 0.6
 
 
+def _closes_the_table(dr: list[Decimal], cr: list[Decimal]) -> bool:
+    """Is this Grand Total the end of a whole trial balance? Its debits equal its credits (within 0.1%, a hand-edited file is a little
+    out) in most of the months it has figures for. The total of one section only (expenses, say) does not, so reading goes on after it."""
+    live = [(d, c) for d, c in zip(dr, cr) if d or c]
+    even = sum(1 for d, c in live if abs(d - c) <= max(Decimal("0.5"), max(d, c) / 1000))
+    return bool(live) and even * 2 > len(live)
+
+
+def _stale_totals(rows: list[dict], spans: dict[int, int], groups: list[int], n: int) -> dict[int, list[tuple[int, Decimal]]]:
+    """``{group index: [(month index, difference)]}`` for the groups whose own total is not the sum of the ledgers finally placed under them."""
+    off: dict[int, list[tuple[int, Decimal]]] = {}
+    for i in groups:
+        leaves = [j for j in range(i + 1, spans[i] + 1) if j not in spans]
+        for p in range(n):
+            if not (rows[i]["dr"][p] or rows[i]["cr"][p]):
+                continue
+            gap = max(abs(sum((rows[j][side][p] for j in leaves), Decimal(0)) - rows[i][side][p]) for side in ("dr", "cr"))
+            if gap > TOLERANCE:
+                off.setdefault(i, []).append((p, gap))
+    return off
+
+
 def _hierarchy(rows: list[dict], n_periods: int) -> tuple[dict[int, int], dict[int, list[tuple[int, Decimal]]]]:
     """``{group row index: last row index it contains}`` found by arithmetic across the months, smallest groups first.
 
@@ -195,15 +218,17 @@ def _hierarchy(rows: list[dict], n_periods: int) -> tuple[dict[int, int], dict[i
                 continue
             need = max(1, -(-int(MATCH_SHARE * 100) * len(periods) // 100))
             acc_dr, acc_cr = [Decimal(0)] * n_periods, [Decimal(0)] * n_periods
+            kids = 0                                                                                   # rows so far with a balance in any month: a blank ledger in between is not a second child
             filled = [0] * n_periods                                                                   # how many of the rows so far have a balance, per month
             mine = None
             for k in range(1, len(live) - pos):
                 j = live[pos + k]
+                kids += any(nz[j])
                 acc_dr = [a + b for a, b in zip(acc_dr, rows[j]["dr"])]
                 acc_cr = [a + b for a, b in zip(acc_cr, rows[j]["cr"])]
                 filled = [f + (1 if (rows[j]["dr"][p] or rows[j]["cr"][p]) else 0) for p, f in enumerate(filled)]
                 ok = [p for p in periods if abs(acc_dr[p] - rows[i]["dr"][p]) <= TOLERANCE and abs(acc_cr[p] - rows[i]["cr"][p]) <= TOLERANCE]
-                steady = len(ok) >= need and (len(ok) >= 2 or len(periods) == 1) and (k >= 2 or (len(ok) == len(periods) and (len(periods) >= 2 or n_periods == 1)))    # one child: must hold in every month, and in at least two (a ledger equal to its neighbour in one month is not a group)
+                steady = len(ok) >= need and (len(ok) >= 2 or len(periods) == 1) and (kids >= 2 or (len(ok) == len(periods) and (len(periods) >= 2 or n_periods == 1)))    # one child: must hold in every month, and in at least two (a ledger equal to its neighbour in one month is not a group)
                 strong = any(filled[p] >= 3 for p in ok)                                                                  # three or more ledgers with a balance adding up exactly is not a coincidence
                 sibling = k == 1 and bool(re.match(r"\d{4,6}", rows[i]["name"])) and bool(re.match(r"\d{4,6}", rows[j]["name"]))      # two ledgers that both start with a GL code are neighbours, not parent and child
                 if (steady and not sibling) or strong:
@@ -368,13 +393,22 @@ def parse(content: bytes, filename: str = "", sheet: str | None = None) -> dict:
     found = detect(grid)
     blocks, warnings = _pick_blocks(found["blocks"])
     n = len(blocks)
-    rows, skipped = [], []
+    rows, skipped, below, closed = [], [], [], False
     for r, row in enumerate(grid[found["header_row"]:], found["header_row"] + 1):
         name = clean_name(row[found["name_col"]] if found["name_col"] < len(row) else "")
         if not name:
             continue
         if _TOTAL_ROW.match(name):
             skipped.append(name)
+            if rows and not closed and _GRAND_TOTAL.match(name):
+                try:
+                    closed = _closes_the_table(*([_dec(row[b[col]] if b[col] < len(row) else None) for b in blocks] for col in ("debit_col", "credit_col")))
+                except ValueError:
+                    closed = False
+            continue
+        if closed:                                                              # an accountant's workings under the table repeat ledgers above it: never count them again
+            if any(row[b[col]] not in (None, "", 0) for b in blocks for col in ("debit_col", "credit_col") if b[col] < len(row)):
+                below.append(name)
             continue
         try:
             dr = [_dec(row[b["debit_col"]] if b["debit_col"] < len(row) else None) for b in blocks]
@@ -393,11 +427,14 @@ def parse(content: bytes, filename: str = "", sheet: str | None = None) -> dict:
                 and all(rows[i]["dr"][q] >= rows[i + 1]["dr"][q] and rows[i]["cr"][q] >= rows[i + 1]["cr"][q] for q in range(n)):
             spans[i] = i + 1
     bold = bold_rows(content, sheet_name, found["name_col"])
+    found_groups = dict(spans)
+    if below:
+        warnings.append(f"{len(below)} row(s) below the Grand Total were left out, because the trial balance ends there: {'; '.join(below[:6])}{' ...' if len(below) > 6 else ''}.")
     spans, notes = _settle_by_balance(rows, spans, off, bold, n)
     warnings.extend(notes)
     spans, notes = _repair_by_balance(rows, spans, n)
     warnings.extend(notes)
-    off = {i: v for i, v in off.items() if i in spans}
+    off = {i: v for i, v in off.items() if i in spans} if spans == found_groups else _stale_totals(rows, spans, [i for i in found_groups if i in spans], n)   # a row that changed sides changes the sums above it
     parent_stack: list[tuple[int, int]] = []                                   # (group index, end index)
     groups, order = [], []
     for i, rec in enumerate(rows):

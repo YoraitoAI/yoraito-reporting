@@ -111,6 +111,11 @@ PRIMARY_GROUPS: list[tuple[re.Pattern, str]] = [(re.compile(p, _FLAG), s) for p,
 ]]
 
 
+# profit before tax and the cash flow need these on their own, wherever the books file them (an adviser's fee about tax is not tax)
+OWN_LINE_GROUPS = ("Tax", "Depreciation")
+_NOT_OWN_LINE = re.compile(r"\bfees?\b|profession|consult|advis|interest|penalt", _FLAG)
+
+
 def _by_path(path: list[str], name: str) -> dict | None:
     """Section, group and line from a Tally-style group path, or None when the top group is not one we know."""
     if not path:
@@ -127,6 +132,8 @@ def _by_path(path: list[str], name: str) -> dict | None:
         default = "Loans"
     group = next((g for pat, sec, g in NAME_RULES if sec == top and pat.search(name)), None) or (path[1] if len(path) > 1 else default)
     line = path[1] if top in ("income", "expense") and len(path) > 1 else name          # the P&L is reported at sub-group level, as accountants do
+    if top == "expense" and group in OWN_LINE_GROUPS and not _NOT_OWN_LINE.search(name):
+        line = name
     return {"section": top, "group": group, "line": line}
 
 
@@ -137,6 +144,11 @@ def _propose_core(account: dict, saved: dict[str, dict] | None = None) -> dict:
     base = {"name": name, "code": code, "tb_group": group}
     if saved and key in saved:
         s = saved[key]
+        path = account.get("path") or []
+        if s["section"] == "expense" and s.get("group") in OWN_LINE_GROUPS and len(path) > 1 and s.get("line") == path[1]:
+            placed = _by_path(path, name)                       # remembered from when tax and depreciation were still folded into their sub-group's line
+            if placed and placed["section"] == "expense":
+                s = {**s, "line": placed["line"]}
         return {**base, "section": s["section"], "group": s.get("group", ""), "line": s.get("line") or name, "method": "saved", "confidence": 1.0, **({"net": True} if s.get("net") else {})}
     if re.search(r"profit (and|&) loss|\bp ?& ?l\b (a/?c|account)|appropriation account|retained earnings", name, _FLAG):
         return {**base, "section": "equity", "group": "Equity", "line": name, "method": "name-rule", "confidence": 0.85}          # wherever the file lists it, this is never an expense

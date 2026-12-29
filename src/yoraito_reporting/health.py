@@ -26,7 +26,7 @@ from .trial_balance import month_key
 COGS_WORDS = re.compile(r"cost of (sales|goods|revenue)|\bcogs\b|\bpurchases?\b|direct (cost|expense)", re.IGNORECASE)
 DEP_WORDS = re.compile(r"deprecia|amorti[sz]", re.IGNORECASE)
 INTEREST_WORDS = re.compile(r"finance (cost|charge)|interest (paid|expense|on loan)|loan interest|bank interest", re.IGNORECASE)
-TAX_WORDS = re.compile(r"income tax|corporate tax|tax expense|current tax|^tax$", re.IGNORECASE)
+TAX_WORDS = re.compile(r"income tax|corporate tax|tax expense|current tax|deferred tax(?! liabilit| asset)|^tax$", re.IGNORECASE)
 OTHER_INCOME_WORDS = re.compile(r"other income|indirect income|interest received|dividend income|gain (on|from)", re.IGNORECASE)
 AR_WORDS = re.compile(r"receivable|debtor", re.IGNORECASE)
 AP_WORDS = re.compile(r"payable|creditor", re.IGNORECASE)
