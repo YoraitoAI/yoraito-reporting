@@ -480,12 +480,13 @@ def test_a_contra_account_on_the_credit_side_is_not_flagged_as_unusual():
 
 # -- rows under the Grand Total, and tax and depreciation on lines of their own -------------------------------------
 
-def _with_rows_below(rows, total=None):
+def _with_rows_below(rows, total=None, label="Grand Total"):
     """The sample workbook with extra rows under its Grand Total; ``total`` overwrites the Grand Total's own figures."""
     wb = load_workbook(io.BytesIO(tally_workbook()))
     ws = wb.active
     last = ws.max_row
     assert ws.cell(row=last, column=1).value == "Grand Total"
+    ws.cell(row=last, column=1, value=label)
     for c, v in enumerate(total or [], 2):
         ws.cell(row=last, column=c, value=v)
     for r, values in enumerate(rows, last + 3):
@@ -511,8 +512,15 @@ def test_a_grand_total_that_is_a_little_out_in_one_month_still_ends_the_table():
     assert not any(a["name"] == "Meeting - Domestic" for p in r["periods"] for a in p["accounts"])
 
 
-def test_ledgers_after_the_total_of_one_section_are_still_read():
-    r = tally_tb.parse(_with_rows_below([("Suspense", 40, None, 60, None)], [4100, None, 4400, None]), "x.xlsx")
+@pytest.mark.parametrize("label", ["Total", "TOTAL:", "Totals", "Grand Totals"])
+def test_a_balanced_total_row_ends_the_table_whatever_it_is_called(label):
+    r = tally_tb.parse(_with_rows_below([("Meeting - Domestic", 40, None, 60, None)], label=label), "x.xlsx")
+    assert r["periods"] == tally_tb.parse(tally_workbook(), "x.xlsx")["periods"]
+
+
+@pytest.mark.parametrize("label", ["Total", "Grand Total"])
+def test_ledgers_after_the_total_of_one_section_are_still_read(label):
+    r = tally_tb.parse(_with_rows_below([("Suspense", 40, None, 60, None)], [4100, None, 4400, None], label), "x.xlsx")
     assert any(a["name"] == "Suspense" for a in r["periods"][0]["accounts"]) and not any("below the Grand Total" in w for w in r["warnings"])
 
 
