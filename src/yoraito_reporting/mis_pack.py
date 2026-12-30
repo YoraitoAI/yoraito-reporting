@@ -7,6 +7,7 @@ Built from a saved dataset (the trial balances, the confirmed mapping, the adjus
 * **Cash flow**     the indirect cash flow for each month that has a month before it, reconciled to the cash on the balance sheet;
 * **Metrics**       each cost group as a share of revenue, and the profit lines;
 * **P&L vs budget** budget, actual and variance for each month and year to date (only when a budget has been loaded);
+* **Surplus**       profit after tax to the amount that can be paid out (only for a month whose surplus figures were entered);
 * **Adjustments**   every adjusting entry applied, with who, when and why;
 * **Notes**         what the workbook is, how it was built and what it does not contain.
 
@@ -27,7 +28,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter as L
 
-from . import cashflow
+from . import cashflow, surplus
 from .budget import to_decimal
 from .trial_balance import month_key
 
@@ -375,6 +376,44 @@ def _budget_sheet(wb: Workbook, data: dict, months: list[str]) -> None:
         ws.column_dimensions[L(col)].width = 15
 
 
+def _surplus_sheet(wb: Workbook, data: dict, where: dict) -> None:
+    """The latest month whose surplus was entered; the profit points at the Summary P&L, the totals are formulas."""
+    months = where["months"]
+    period = next((m for m in reversed(months) if (data.get("surplus") or {}).get(m)), None)
+    s = surplus.statement(data, period) if period else None
+    if not s:
+        return
+    ws = wb.create_sheet("Surplus")
+    _titles(ws, data.get("client_name") or data.get("title") or "Report", f"Surplus available, {s['months'][0]} to {period}", "Money out is negative; totals are formulas")
+    _head(ws, 5, ["PARTICULARS", "Amount", "Total", "Where the figure comes from"])
+    _text(ws, 6, 1, "Profit after tax", bold=True)
+    _num(ws, 6, 3, "=" + "+".join(f"'Summary P&L'!{L(where['first'] + months.index(m))}{where['rows']['pat']}" for m in s["months"]), bold=True)
+    _text(ws, 6, 4, "Summary P&L")
+    row, totals = 7, [6]
+    for sec in s["sections"]:
+        _text(ws, row, 1, sec["title"], bold=True)
+        start = row + 1
+        for r, ln in enumerate(sec["lines"], start):
+            _text(ws, r, 1, ln["name"], indent=1)
+            _num(ws, r, 2, ln["amount"])
+            _text(ws, r, 4, "Summary P&L" if ln["source"] == "report" else f"Sheet “{s['sheet']}” of the uploaded workbook, or typed in" if s["sheet"] else "Typed in")
+        row = start + len(sec["lines"])
+        _num(ws, row, 3, f"=SUM(B{start}:B{row - 1})", bold=True)
+        totals.append(row)
+        row += 1
+    _text(ws, row, 1, "Surplus available", bold=True)
+    _num(ws, row, 3, "=" + "+".join(f"C{r}" for r in totals), bold=True, fill=TOTAL)
+    if s.get("stated_total") is not None:
+        _text(ws, row + 1, 1, f"Surplus in the accountant's sheet “{s['sheet']}”")
+        _num(ws, row + 1, 3, s["stated_total"])
+        _text(ws, row + 2, 1, "Difference")
+        _num(ws, row + 2, 3, f"=C{row}-C{row + 1}")
+    for i, n in enumerate(s["notes"]):
+        _text(ws, row + 4 + i, 1, n)
+    for c, w in (("B", 18), ("C", 18), ("D", 50)):
+        ws.column_dimensions[c].width = w
+
+
 def _adjustments_sheet(wb: Workbook, data: dict) -> None:
     ws = wb.create_sheet("Adjustments")
     _titles(ws, data.get("client_name") or data.get("title") or "Report", "Adjusting entries applied to the trial balances", "Each is added to its ledger before the statements are built")
@@ -430,6 +469,7 @@ def build_pack(data: dict) -> bytes:
     _cf_sheet(wb, data, months)
     _metrics_sheet(wb, data, where)
     _budget_sheet(wb, data, months)
+    _surplus_sheet(wb, data, where)
     _adjustments_sheet(wb, data)
     _notes_sheet(wb, data, months)
     buf = io.BytesIO()

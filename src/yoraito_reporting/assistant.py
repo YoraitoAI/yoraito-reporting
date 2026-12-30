@@ -242,6 +242,11 @@ def build_context(result: dict | None, *, title: str = "", page: str = "", perio
     cf = result.get("cash_flow")
     if cf:
         out.append("\nCash flow: " + ", ".join(f"{k} {_n(v)}" for k, v in cf.items() if isinstance(v, (int, float, Decimal)) and not isinstance(v, bool)))
+    su = result.get("surplus")
+    if su and su.get("entered"):
+        out.append(f"\nSurplus available, {su['months'][0]} to {su['period']}: {_n(su['total'])} (starts from profit after tax {_n(su['profit'])}; " + "; ".join(f"{x['name']} {_n(x['amount'])}" for sec in su["sections"] for x in sec["lines"] if float(x["amount"])) + ")")
+    elif su:
+        out.append("\nSurplus: the cash items are not entered yet, so there is no surplus figure.")
     ck = result.get("checks") or {}
     if ck.get("has_data"):
         out.append(f"\nReliability checks: {ck['pass']} pass, {ck['warn']} warning, {ck['fail']} fail; sign-off gate {'open' if ck['gate_open'] else 'CLOSED'}.")

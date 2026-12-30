@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from yoraito_reporting import adjustments, analysis, assistant, auth, budget, budget_match, cashflow, checks, executive_summary, full_income, health, knowledge, mis_pack, mis_report, revenue_fx, tally_tb, tb_mapping, trial_balance
+from yoraito_reporting import adjustments, analysis, assistant, auth, budget, budget_match, cashflow, checks, executive_summary, full_income, health, knowledge, mis_pack, mis_report, revenue_fx, surplus, tally_tb, tb_mapping, trial_balance
 from yoraito_reporting.datasets import DatasetError, DatasetStore
 from yoraito_reporting.events import EventLog
 from yoraito_reporting.review import ReviewError, ReviewStore, data_hash
@@ -251,6 +251,7 @@ def run_analysis(data: dict) -> dict:
             out["cash_flow"] = {"period": cur_key, "previous_period": out["balance_sheet"]["previous_period"],
                                 **cashflow.indirect_cash_flow(prev["bs_lines"], cur["bs_lines"], cur.get("period_profit", 0), cur.get("depreciation", 0),
                                                               _tb_profit(prev), _tb_profit(cur))}
+    out["surplus"] = surplus.statement(data, cur_key)
     out["scorecard"] = health.scorecard(data, (picked or months or [""])[-1] if months else None)
     out["checks"] = checks.run_battery(check_input)
     out["narrative"] = executive_summary.narrative(
@@ -378,6 +379,12 @@ def api_dataset_delete(dataset_id: str, user: dict = Depends(require("edit"))):
     return {"ok": True}
 
 
+def _refuse_locked(raw: bytes) -> None:
+    """Excel wraps a password-protected workbook in the old binary container, the same one an ``.xls`` file uses: neither can be read."""
+    if raw[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise HTTPException(status_code=422, detail="This file is protected with a password, or is in the old .xls format, so it cannot be read. Open it in Excel, save a copy as .xlsx without a password, and upload the copy.")
+
+
 # -- budget files -------------------------------------------------------------------------------------------------
 
 @router.post("/api/insights/budget/upload")
@@ -386,6 +393,7 @@ async def api_budget_upload(file: UploadFile = File(...), actual_names: str = Fo
     raw = await file.read(MAX_UPLOAD + 1)
     if len(raw) > MAX_UPLOAD:
         raise HTTPException(status_code=413, detail=f"File too large (limit {MAX_UPLOAD // (1024 * 1024)} MB).")
+    _refuse_locked(raw)
     try:
         names = json.loads(actual_names)
         if not isinstance(names, list):
@@ -421,6 +429,19 @@ def api_budget_apply(body: dict, user: dict = Depends(require("edit"))):
 
 # -- trial balance -> MIS -----------------------------------------------------------------------------------------
 
+@router.post("/api/insights/surplus/upload")
+async def api_surplus_upload(file: UploadFile = File(...), user: dict = Depends(require("edit"))):
+    """Read the "Surplus" sheet of the accountant's workbook (nothing is saved)."""
+    raw = await file.read(MAX_UPLOAD + 1)
+    if len(raw) > MAX_UPLOAD:
+        raise HTTPException(status_code=413, detail=f"File too large (limit {MAX_UPLOAD // (1024 * 1024)} MB).")
+    _refuse_locked(raw)
+    found = surplus.read(raw)
+    if not found:
+        raise HTTPException(status_code=422, detail="No surplus sheet found: expected an Excel sheet with “Surplus” in its name, starting from “Profit after tax” and ending with “Surplus available …”.")
+    return _json(found)
+
+
 @router.get("/api/insights/tb/sample")
 def api_tb_sample(period: str = "Aug-26", user: dict = Depends(require("view"))):
     """A balanced sample trial balance (also the template showing the layout) for one month, as CSV."""
@@ -435,13 +456,14 @@ async def api_tb_parse(file: UploadFile = File(...), strip_rollups: str = Form("
     raw = await file.read(MAX_UPLOAD + 1)
     if len(raw) > MAX_UPLOAD:
         raise HTTPException(status_code=413, detail=f"File too large (limit {MAX_UPLOAD // (1024 * 1024)} MB).")
+    _refuse_locked(raw)
     if raw[:2] == b"PK" or (file.filename or "").lower().endswith(".xlsx"):             # a Tally-style file with several months side by side?
         try:
             multi = tally_tb.parse(raw, file.filename or "", sheet=sheet or None)
         except trial_balance.TrialBalanceError:
             multi = None
         if multi and multi["periods"]:
-            return _json({**_multi_parse_response(multi, file.filename or ""), "full_income": full_income.propose(raw, multi["periods"], multi["sheets"])})
+            return _json({**_multi_parse_response(multi, file.filename or ""), "full_income": full_income.propose(raw, multi["periods"], multi["sheets"]), "surplus": surplus.read(raw)})
     try:
         grid = trial_balance.read_grid(raw, file.filename or "")
         res = trial_balance.parse_trial_balance(grid, strip_rollups=strip_rollups.lower() != "false")
@@ -600,6 +622,8 @@ def api_tb_build_multi(body: dict, user: dict = Depends(require("edit"))):
                                 "unmapped_accounts": stm["unmapped_accounts"], "balanced": abs(t["difference"]) <= Decimal("0.5"), "difference": t["difference"],
                                 "balance_sheet": stm["balance_sheet"]})
             data["adjustments"] = adjustments.merge_into(data.get("adjustments"), adjs, set(labels))
+            if body.get("surplus"):                                       # the workbook's surplus sheet is as at its last month
+                data["surplus"] = {**(data.get("surplus") or {}), labels[-1]: surplus.clean(body["surplus"])}
             data = _validated(data)
             if add:
                 store.save(active, data, title=rec["title"])
@@ -662,7 +686,9 @@ def _fingerprint(data: dict) -> str:
     """
     res = run_analysis(data)
     key = (res["period_months"] or [""])[-1]
-    return data_hash({"rows": [(r["line"], r["section"], str(r["actual"]), str(r["budget"])) for r in res["bva"]["rows"]], "period": res["period_months"],
+    entered = (data.get("surplus") or {}).get(key)
+    return data_hash({**({"surplus": entered} if entered else {}),              # only when there is one: reports approved before this existed keep their approval
+                      "rows": [(r["line"], r["section"], str(r["actual"]), str(r["budget"])) for r in res["bva"]["rows"]], "period": res["period_months"],
                       "tolerance": str(res["bva"]["tolerance_pct"]), "tb": (data.get("tb_periods") or {}).get(key), "fx": data.get("fx_lines"),
                       "flat": {k: data.get(k) for k in ("tb", "balance_sheet", "mapped", "unmapped")}})
 
