@@ -135,13 +135,14 @@ const NAV = [
   ['analysis', 'Analysis', ['M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12z', 'M15.5 15.5 20 20'], 'view'],
   ['bs', 'Balance sheet', ['M5 20V9', 'M10 20V5', 'M15 20v-8', 'M20 20V7'], 'view'],
   ['cf', 'Cash flow', ['M4 8h13l-3-3', 'M20 16H7l3 3'], 'view'],
+  ['surplus', 'Surplus', ['M12 4v16', 'M16 7.5H10a2.3 2.3 0 0 0 0 4.6h4a2.3 2.3 0 0 1 0 4.6H8'], 'view'],
   ['fx', 'Revenue FX', ['M4 17 10 11l4 4 6-7', 'M15 8h5v5'], 'view'],
   ['checks', 'Checks', ['M5 5h14v14H5z', 'M8.5 12.3l2.2 2.2 4.3-4.8'], 'view'],
   ['reports', 'Reports', ['M7 3.5h7l4 4V20H6V3.5z', 'M9 13h6M9 16.5h6'], 'view'],
   ['review', 'Review & sign-off', ['M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16z', 'M8.5 12.2l2.3 2.3 4.7-5'], 'view'],
   ['data', 'Data', ['M12 4v11', 'M8 11.5 12 15.5l4-4', 'M5 18v1h14v-1'], 'view'],
 ];
-const TITLES = {overview: 'Overview', score: 'Business scorecard', pl: 'P&L: budget vs actual', analysis: 'Analysis', fx: 'Revenue: volume vs exchange rate', bs: 'Balance sheet', cf: 'Cash flow', checks: 'Reliability checks',
+const TITLES = {overview: 'Overview', score: 'Business scorecard', pl: 'P&L: budget vs actual', analysis: 'Analysis', fx: 'Revenue: volume vs exchange rate', bs: 'Balance sheet', cf: 'Cash flow', surplus: 'Surplus', checks: 'Reliability checks',
                 reports: 'Reports', review: 'Review & sign-off', data: 'Data'};
 
 function renderShell() {
@@ -191,7 +192,7 @@ function parseHash() {
   return {name: name || 'overview', param: rest.length ? decodeURIComponent(rest.join('/')) : null};
 }
 
-const VIEWS = () => ({overview: viewOverview, score: viewScore, pl: viewPL, analysis: viewAnalysis, fx: viewFX, bs: viewBS, cf: viewCF, checks: viewChecks, reports: viewReports, review: viewReview, data: viewData});
+const VIEWS = () => ({overview: viewOverview, score: viewScore, pl: viewPL, analysis: viewAnalysis, fx: viewFX, bs: viewBS, cf: viewCF, surplus: viewSurplus, checks: viewChecks, reports: viewReports, review: viewReview, data: viewData});
 function route() {
   if (!S.user || !$('view')) return;
   let {name, param} = parseHash();
@@ -532,6 +533,71 @@ function viewCF() {
 }
 
 /* ============================== Reports ============================== */
+const SURPLUS_KINDS = [['commitment', 'Commitments not in the P&L'], ['outflow', 'Less: cash paid that is not in the P&L'], ['inflow', 'Add: cash received that is not in the P&L'], ['noncash', 'Add: costs in the P&L that used no cash']];
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+function viewSurplus() {
+  const s = S.res.surplus;
+  if (!s) return notFromTB('surplus');
+  const saved = (S.data.surplus || {})[s.period] || {}, host = el('div'), range = s.months.length > 1 ? `${s.months[0]} to ${s.period}` : s.period;
+  async function save(record) {
+    const data = {...S.data, surplus: {...(S.data.surplus || {}), [s.period]: record}};
+    try {
+      await api(`/api/insights/datasets/${S.ws.active_id}`, {method: 'PUT', body: {data, expected_updated_at: S.ws.updated_at}});
+      toast(`Surplus saved for ${s.period}.`); await loadWorkspace();
+    } catch (e) { toast(e.message, true); if (e.status === 409) await loadWorkspace(); }
+  }
+  const file = el('input', {type: 'file', accept: '.xlsx', hidden: true, onchange: async () => {
+    const f = file.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); file.value = '';
+    try {
+      const r = await api('/api/insights/surplus/upload', {method: 'POST', form: fd}), off = Number(r.stated_profit) - Number(s.profit);
+      if (Math.abs(off) > Math.max(100, Math.abs(Number(s.profit)) / 1e5) && !await dialog('Is this the right month?', `The sheet starts from a profit of ${num2(r.stated_profit)}, but this report has ${num2(s.profit)} for ${range}. It may be for another month.`, {okLabel: 'Use it anyway'})) return;
+      await save({...r, fy_start: s.fy_start});
+    } catch (e) { toast(e.message, true); }
+  }});
+  const upload = el('button', {class: 'btn sec small no-print', onclick: () => file.click()}, 'Read from Excel…');
+
+  function show() {
+    const edit = el('button', {class: 'btn sec small no-print', onclick: change}, s.entered ? 'Edit figures' : 'Type the figures');
+    const steps = [{label: 'Profit after tax', value: s.profit, kind: 'total'}, ...s.sections.filter(x => Number(x.total)).map(x => ({label: {commitment: 'Commitments', outflow: 'Cash paid', inflow: 'Cash received', noncash: 'Non-cash costs'}[x.kind], value: x.total})), {label: 'Surplus', value: s.total, kind: 'total'}];
+    host.replaceChildren(...[
+      !s.entered ? el('div', {class: 'banner warn'}, el('b', {}, 'The cash items are not entered yet, so this is not the surplus. '), 'Profit, depreciation and deferred tax come from the report. Deposits, purchases of assets and tax refunds are not in a monthly trial balance: read them from the accountant’s workbook (its “Surplus” sheet) or type them in.')
+        : s.stated_total != null ? el('div', {class: 'banner ' + (s.agrees ? 'ok' : 'warn')}, el('b', {}, s.agrees ? 'Agrees with the accountant’s sheet ✓ ' : 'Does not agree with the accountant’s sheet. '), `Sheet “${s.sheet}”: ${num2(s.stated_total)}. This report: ${num2(s.total)}. Difference: ${num2(s.difference)}` + (s.agrees && Number(s.difference) ? ' (rounding).' : '.')) : null,
+      ...s.notes.map(n => el('div', {class: 'banner warn'}, n)),
+      el('div', {class: 'kpis'}, kpi('Profit after tax', fmt(s.profit), range), kpi(s.entered ? 'Surplus available' : 'Before the cash items', fmt(s.total), s.entered ? 'can be paid out' : 'cash items not entered', s.entered ? (Number(s.total) >= 0 ? 'ok' : 'bad') : 'warn')),
+      el('div', {class: 'grid2'}, chartCard('From profit to surplus', range + '.', chartWaterfall(steps), legend(['#9a9484', 'Profit and surplus'], ['#1e8e4a', 'Adds'], ['#c0392b', 'Takes away'])),
+        el('div', {class: 'card'}, el('div', {class: 'row', style: 'margin-bottom:8px'}, el('h2', {class: 'grow'}, 'Surplus statement'), upload, edit, exportBtn((S.ws.active_id || 'report') + '-surplus-' + s.period + '.csv',
+          () => [['Section', 'Line', 'Amount', 'Source'], ['', 'Profit after tax', s.profit, 'P&L'], ...s.sections.flatMap(x => x.lines.map(l => [x.title, l.name, l.amount, l.source === 'report' ? 'P&L' : 'entered'])), ['', s.entered ? 'Surplus available' : 'Before the cash items', s.total, '']])),
+          el('div', {class: 'tablewrap'}, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, range), el('th', {class: 'num'}, 'Amount'))), el('tbody', {},
+            el('tr', {class: 'total'}, el('td', {}, 'Profit after tax'), el('td', {class: 'num'}, fmt(s.profit))),
+            ...s.sections.flatMap(x => [el('tr', {class: 'total'}, el('td', {}, x.title), el('td', {class: 'num'}, signed(x.total))),
+              ...x.lines.map(l => el('tr', {}, el('td', {style: 'padding-left:28px'}, l.name, el('span', {class: 'hint'}, l.source === 'report' ? '  from the P&L' : '')), el('td', {class: 'num'}, signed(l.amount))))]),
+            el('tr', {class: 'total'}, el('td', {}, el('b', {}, s.entered ? 'Surplus available' : 'Before the cash items')), el('td', {class: 'num'}, el('b', {}, fmt(s.total)))))))) ),
+      el('p', {class: 'hint'}, 'Surplus is profit adjusted for cash: money spent that is not a cost in the P&L is taken off, and costs that used no cash are added back. Added up by code: nothing is estimated.'), file].filter(Boolean));
+  }
+
+  function change() {
+    const rows = s.sections.flatMap(x => x.lines.filter(l => l.source === 'entered').map(l => ({kind: l.kind, name: l.name, amount: l.amount}))), body = el('tbody');
+    const fy = el('select', {'aria-label': 'Month the financial year starts in'}, MONTH_NAMES.map((m, i) => el('option', {value: i + 1, selected: i + 1 === s.fy_start}, m)));
+    const draw = () => body.replaceChildren(...rows.map((r, i) => el('tr', {},
+      el('td', {}, el('select', {'aria-label': 'Type', onchange: e => { r.kind = e.target.value; }}, SURPLUS_KINDS.map(([k, t]) => el('option', {value: k, selected: r.kind === k}, t)))),
+      el('td', {}, el('input', {type: 'text', 'aria-label': 'Name', maxlength: 120, value: r.name, oninput: e => { r.name = e.target.value; }})),
+      el('td', {class: 'num'}, el('input', {type: 'text', inputmode: 'decimal', 'aria-label': 'Amount for ' + (r.name || 'new line'), style: 'text-align:right', value: String(r.amount), oninput: e => { r.amount = e.target.value; }})),
+      el('td', {}, el('button', {class: 'btn small sec', onclick: () => { rows.splice(i, 1); draw(); }}, 'Remove')))));
+    draw();
+    host.replaceChildren(el('div', {class: 'card'}, el('h2', {}, `Surplus figures, ${range}`),
+      el('p', {class: 'sub'}, 'Amounts in full units, for the financial year up to this month. Money out is negative (−3,000,000), money in is positive. Profit, depreciation and deferred tax are not here: they come from the report.'),
+      el('div', {class: 'tablewrap'}, el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, 'Type'), el('th', {}, 'Name'), el('th', {class: 'num'}, 'Amount'), el('th', {}, ''))), body)),
+      el('div', {class: 'row', style: 'margin-top:10px'}, el('button', {class: 'btn sec', onclick: () => { rows.push({kind: 'outflow', name: '', amount: 0}); draw(); }}, 'Add a line'), el('label', {class: 'inline'}, 'Financial year starts in ', fy)),
+      el('div', {class: 'row', style: 'margin-top:14px'}, el('button', {class: 'btn', onclick: () => {
+        let lines; try { lines = rows.filter(r => r.name.trim() || num(r.amount)).map(r => ({...r, amount: num(String(r.amount).replace('−', '-'))})); } catch (e) { toast(e.message, true); return; }
+        if (lines.some(l => !l.name.trim())) { toast('Give every line a name.', true); return; }
+        save({...saved, lines, fy_start: Number(fy.value)});
+      }}, 'Save'), el('button', {class: 'btn sec', onclick: show}, 'Cancel'))));
+  }
+  show();
+  return host;
+}
+
 async function downloadMis(btn) {
   btn.disabled = true;
   try {
@@ -1021,7 +1087,7 @@ function tbPane() {
       if (!periods.length) { toast('Tick at least one month to build.', true); return; }
       btn.disabled = true; btn.textContent = 'Building…';
       try {
-        const res = await api('/api/insights/tb/build-multi', {method: 'POST', body: {periods, adjustments: [...st.adjs, ...(st.fullIncome ? p.full_income.entries : [])].filter(a => st.picked.has(a.period)), title: st.title, mode: st.mode, presentation: st.gross ? 'gross' : 'net',
+        const res = await api('/api/insights/tb/build-multi', {method: 'POST', body: {periods, adjustments: [...st.adjs, ...(st.fullIncome ? p.full_income.entries : [])].filter(a => st.picked.has(a.period)), ...(p.surplus && st.picked.has(p.periods[p.periods.length - 1].period) ? {surplus: p.surplus} : {}), title: st.title, mode: st.mode, presentation: st.gross ? 'gross' : 'net',
           mapping: Object.fromEntries(Object.entries({...(st.fullIncome ? p.full_income.mapping : {}), ...st.mapping}).map(([n, m]) => [n, {section: m.section, group: m.group, line: m.line, ...(m.net ? {net: true} : {})}])), ...(st.mode === 'add' ? {dataset_id: S.ws.active_id, expected_updated_at: S.ws.updated_at} : {})}});
         const left = res.periods.filter(x => !x.balanced).map(x => x.period), unplaced = res.periods.reduce((a, x) => a + x.unmapped, 0);
         toast(`Built ${res.periods.length} month(s): ${res.periods.map(x => x.period).join(', ')}.` + (res.adjustments ? ` ${res.adjustments} adjusting entr${res.adjustments === 1 ? 'y' : 'ies'} applied.` : '') + (left.length ? ` Still out of balance: ${left.join(', ')}.` : '') + (unplaced ? ` ${unplaced} ledger placement(s) missing.` : ''));
@@ -1091,7 +1157,7 @@ const AI = {settings: null, open: false, msgs: [], busy: false};
 const AI_ICON = ['M4 5.5h16v10.5H10l-4.5 3.5V16H4z', 'M9 10.8h.01M12 10.8h.01M15 10.8h.01'];
 const AI_ASK = {overview: ['Summarize this report', 'What needs my attention?', 'Why is profit off budget?'], score: ['Explain this scorecard', 'Which measures are weak and why?'],
                 pl: ['Which lines drive the variance?', 'Summarize the P&L for me'], analysis: ['Explain the biggest drivers', 'What does run-rate tell me?'],
-                bs: ['Is the balance sheet healthy?', 'Explain the balance sheet'], cf: ['Explain the cash flow', 'Why did cash change?'], checks: ['What do the failing checks mean?', 'How do I fix them?'],
+                bs: ['Is the balance sheet healthy?', 'Explain the balance sheet'], cf: ['Explain the cash flow', 'Why did cash change?'], surplus: ['What is surplus?', 'Why is surplus different from profit?'], checks: ['What do the failing checks mean?', 'How do I fix them?'],
                 reports: ['Draft a short commentary', 'What should I tell the board?'], review: ['Can I approve this report?', 'What blocks sign-off?'], data: ['How do I upload a trial balance?', 'How do I import a budget?'],
                 fx: ['Explain volume vs exchange-rate effect']};
 

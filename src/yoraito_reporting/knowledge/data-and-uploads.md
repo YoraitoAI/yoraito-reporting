@@ -25,6 +25,8 @@ Sometimes income is booked after a group company has deducted costs from it, so 
 If a month does not balance, an accountant can record an adjusting entry: month, ledger, side (debit or credit), amount and a mandatory reason. The button "Adjust by" next to an unbalanced month fills the form with the amount that would balance it. Adjustments are kept with the report and appear in the MIS pack.
 
 ## How do I import a budget
+A budget workbook on its own works, and so does the accountant's MIS workbook when it has budget columns: you need only one of them. Months in the budget that are not in the report yet are ignored, so import it again after you add a month. A file protected with a password cannot be read: save a copy without the password.
+
 Go to Data, open "Import budget (Excel)", and choose your finance team's budget workbook (.xlsx). The app finds the month columns and line names and proposes which of your lines each budget row belongs to, with a confidence. You check the matches (change or skip any), then click "Apply the matched budget". Nothing is saved until you apply. For a report built from trial balances the budget is loaded month by month. If no month in the file matches a month in the report, check the headings (like Aug-26). The accountant's MIS workbook works too: the sheet that has a Budget and an Actual column for each month is used, and only its budget columns are read. Rows are matched by account code first, so build the trial balance before you import the budget. Rows without a match are listed first; leave them unmatched and they are not in the budget.
 
 ## Upload a P&L CSV
