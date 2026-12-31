@@ -431,14 +431,14 @@ def api_budget_apply(body: dict, user: dict = Depends(require("edit"))):
 
 @router.post("/api/insights/surplus/upload")
 async def api_surplus_upload(file: UploadFile = File(...), user: dict = Depends(require("edit"))):
-    """Read the "Surplus" sheet of the accountant's workbook (nothing is saved)."""
+    """Read the "Surplus" sheet of the accountant's workbook, or work it out from his balance sheet (nothing is saved)."""
     raw = await file.read(MAX_UPLOAD + 1)
     if len(raw) > MAX_UPLOAD:
         raise HTTPException(status_code=413, detail=f"File too large (limit {MAX_UPLOAD // (1024 * 1024)} MB).")
     _refuse_locked(raw)
     found = surplus.read(raw)
     if not found:
-        raise HTTPException(status_code=422, detail="No surplus sheet found: expected an Excel sheet with “Surplus” in its name, starting from “Profit after tax” and ending with “Surplus available …”.")
+        raise HTTPException(status_code=422, detail="No surplus sheet found: expected an Excel sheet with “Surplus” in its name, starting from “Profit after tax” and ending with “Surplus available …”, or a “Summary BS” sheet with a column for each month and last year's closing month (Mar).")
     return _json(found)
 
 
@@ -623,7 +623,9 @@ def api_tb_build_multi(body: dict, user: dict = Depends(require("edit"))):
                                 "balance_sheet": stm["balance_sheet"]})
             data["adjustments"] = adjustments.merge_into(data.get("adjustments"), adjs, set(labels))
             if body.get("surplus"):                                       # the workbook's surplus sheet is as at its last month
-                data["surplus"] = {**(data.get("surplus") or {}), labels[-1]: surplus.clean(body["surplus"])}
+                month = trial_balance.normalize_month(body["surplus"].get("period")) or labels[-1] if isinstance(body["surplus"], dict) else labels[-1]
+                if month in labels:                                       # worked out for a month that is not being built: leave it out
+                    data["surplus"] = {**(data.get("surplus") or {}), month: surplus.clean(body["surplus"])}
             data = _validated(data)
             if add:
                 store.save(active, data, title=rec["title"])

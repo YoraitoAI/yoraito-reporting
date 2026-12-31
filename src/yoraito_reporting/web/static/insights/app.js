@@ -551,6 +551,7 @@ function viewSurplus() {
     try {
       const r = await api('/api/insights/surplus/upload', {method: 'POST', form: fd}), off = Number(r.stated_profit) - Number(s.profit);
       if (Math.abs(off) > Math.max(100, Math.abs(Number(s.profit)) / 1e5) && !await dialog('Is this the right month?', `The sheet starts from a profit of ${num2(r.stated_profit)}, but this report has ${num2(s.profit)} for ${range}. It may be for another month.`, {okLabel: 'Use it anyway'})) return;
+      if (r.period && r.period !== s.period) { toast(`This workbook's balance sheet ends in ${r.period}, but the page shows ${s.period}. Choose ${r.period} at the top, or another file.`, true); return; }
       await save({...r, fy_start: s.fy_start});
     } catch (e) { toast(e.message, true); }
   }});
@@ -560,7 +561,7 @@ function viewSurplus() {
     const edit = el('button', {class: 'btn sec small no-print', onclick: change}, s.entered ? 'Edit figures' : 'Type the figures');
     const steps = [{label: 'Profit after tax', value: s.profit, kind: 'total'}, ...s.sections.filter(x => Number(x.total)).map(x => ({label: {commitment: 'Commitments', outflow: 'Cash paid', inflow: 'Cash received', noncash: 'Non-cash costs'}[x.kind], value: x.total})), {label: 'Surplus', value: s.total, kind: 'total'}];
     host.replaceChildren(...[
-      !s.entered ? el('div', {class: 'banner warn'}, el('b', {}, 'The cash items are not entered yet, so this is not the surplus. '), 'Profit, depreciation and deferred tax come from the report. Deposits, purchases of assets and tax refunds are not in a monthly trial balance: read them from the accountant’s workbook (its “Surplus” sheet) or type them in.')
+      !s.entered ? el('div', {class: 'banner warn'}, el('b', {}, 'The cash items are not entered yet, so this is not the surplus. '), 'Profit, depreciation and deferred tax come from the report. Deposits, purchases of assets and tax refunds are not in a monthly trial balance: read them from the accountant’s workbook (its “Surplus” sheet, or its “Summary BS” sheet with last March beside the months) or type them in.')
         : s.stated_total != null ? el('div', {class: 'banner ' + (s.agrees ? 'ok' : 'warn')}, el('b', {}, s.agrees ? 'Agrees with the accountant’s sheet ✓ ' : 'Does not agree with the accountant’s sheet. '), `Sheet “${s.sheet}”: ${num2(s.stated_total)}. This report: ${num2(s.total)}. Difference: ${num2(s.difference)}` + (s.agrees && Number(s.difference) ? ' (rounding).' : '.')) : null,
       ...s.notes.map(n => el('div', {class: 'banner warn'}, n)),
       el('div', {class: 'kpis'}, kpi('Profit after tax', fmt(s.profit), range), kpi(s.entered ? 'Surplus available' : 'Before the cash items', fmt(s.total), s.entered ? 'can be paid out' : 'cash items not entered', s.entered ? (Number(s.total) >= 0 ? 'ok' : 'bad') : 'warn')),
